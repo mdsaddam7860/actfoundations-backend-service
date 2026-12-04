@@ -1,0 +1,40 @@
+import 'dotenv/config';
+import { z } from 'zod';
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().default(4000),
+  PUBLIC_WEB_URL: z.string().url().default('http://localhost:3000'),
+  CORS_ALLOWED_ORIGINS: z.string().default('http://localhost:3000,http://localhost:3001'),
+  DATABASE_URL: z.string().min(1),
+  REDIS_URL: z.string().default('redis://localhost:6379'),
+  JWT_ACCESS_SECRET: z.string().min(16).default('dev-access-secret-change-in-prod-12345'),
+  JWT_REFRESH_SECRET: z.string().min(16).default('dev-refresh-secret-change-in-prod-12345'),
+  JWT_ACCESS_TTL: z.string().default('15m'),
+  JWT_REFRESH_TTL: z.string().default('7d'),
+  STRIPE_SECRET_KEY: z.string().default('sk_test_placeholder'),
+  STRIPE_WEBHOOK_SECRET: z.string().default('whsec_placeholder'),
+  RAZORPAY_KEY_ID: z.string().default('rzp_test_placeholder'),
+  RAZORPAY_KEY_SECRET: z.string().default('rzp_secret_placeholder'),
+  RAZORPAY_WEBHOOK_SECRET: z.string().default('rzp_wh_placeholder'),
+  FX_API_URL: z.string().default('https://open.er-api.com/v6/latest/INR'),
+  METALS_API_URL: z.string().optional(),
+  METALS_API_KEY: z.string().optional(),
+  MEDIA_PROVIDER: z.enum(['cloudinary', 's3']).default('cloudinary'),
+  CLOUDINARY_CLOUD_NAME: z.string().optional(),
+  CLOUDINARY_API_KEY: z.string().optional(),
+  CLOUDINARY_API_SECRET: z.string().optional(),
+  AWS_REGION: z.string().default('ap-south-1'),
+  AWS_S3_BUCKET: z.string().optional(),
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().default('Act Foundations <receipts@actfoundations.org>'),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
+  WHATSAPP_ACCESS_TOKEN: z.string().optional(),
+  WHATSAPP_API_VERSION: z.string().default('v21.0'),
+  META_PIXEL_ID: z.string().optional(),
+  META_CAPI_ACCESS_TOKEN: z.string().optional(),
+  META_GRAPH_API_VERSION: z.string().default('v27.0'),
+  SENTRY_DSN: z.string().optional(),
+});
+
+export const env = envSchema.parse(process.env);

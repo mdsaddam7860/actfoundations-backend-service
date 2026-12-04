@@ -1,0 +1,75 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { RedisStore } from 'rate-limit-redis';
+import { createBullBoard } from '@bull-board/api';
+import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
+import { ExpressAdapter } from '@bull-board/express';
+import { Role } from '@prisma/client';
+import { redis } from './config/redis';
+import { env } from './config/env';
+import { webhookRouter } from './modules/webhooks/webhook.routes';
+import { authRouter } from './modules/auth/auth.routes';
+import { causeRouter } from './modules/causes/cause.routes';
+import { fundraiserRouter } from './modules/fundraisers/fundraiser.routes';
+import { donationRouter } from './modules/donations/donation.routes';
+import { donorPortalRouter } from './modules/donor-portal/donor-portal.routes';
+import { publicCmsRouter } from './modules/cms/cms.public.routes';
+import { adminRouter } from './modules/admin/admin.routes';
+import { postPaymentQueue, proofDispatchQueue, abandonedCheckoutQueue } from './workers/queues';
+import { requireAuth, requireRoles } from './middleware/auth';
+import { errorHandler } from './middleware/errorHandler';
+
+export const app = express();
+
+app.set('trust proxy', 1);
+app.use(helmet());
+app.use(
+  cors({
+    origin: env.CORS_ALLOWED_ORIGINS.split(','),
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+  })
+);
+
+app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'act-foundations-api' }));
+
+app.use('/api/v1/webhooks', express.raw({ type: 'application/json' }), webhookRouter);
+app.use(express.json({ limit: '2mb' }));
+
+app.use(
+  '/api/v1',
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    store: new RedisStore({
+      sendCommand: (...args: string[]) => redis.call(...(args as [string, ...string[]])) as any,
+    }),
+  })
+);
+
+// BullMQ Queue Dashboard (SUPER_ADMIN only)
+const bullBoardAdapter = new ExpressAdapter();
+bullBoardAdapter.setBasePath('/api/v1/admin/queues');
+createBullBoard({
+  queues: [
+    new BullMQAdapter(postPaymentQueue),
+    new BullMQAdapter(proofDispatchQueue),
+    new BullMQAdapter(abandonedCheckoutQueue),
+  ],
+  serverAdapter: bullBoardAdapter,
+});
+app.use('/api/v1/admin/queues', requireAuth, requireRoles(Role.SUPER_ADMIN), bullBoardAdapter.getRouter());
+
+app.use('/api/v1/auth', authRouter);
+app.use('/api/v1/causes', causeRouter);
+app.use('/api/v1/fundraisers', fundraiserRouter);
+app.use('/api/v1/donations', donationRouter);
+app.use('/api/v1/donor', donorPortalRouter);
+app.use('/api/v1/cms', publicCmsRouter);
+app.use('/api/v1/admin', adminRouter);
+
+app.use(errorHandler);

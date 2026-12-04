@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.theme-editorial {
+  --surface-canvas: #FAF8F5;
+  --surface-sand: #F2ECE1;
+  --brand-emerald: #14532D;
+  --brand-emerald-hover: #15803D;
+  --cta-amber: #D97706;
+  --cta-amber-hover: #B45309;
+  --ink-primary: #1C1917;
+  --ink-muted: #57534E;
+  --border-warm: #E7E0D4;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+}
+
+.theme-admin {
+  --surface-canvas: #F8FAFC;
+  --surface-card: #FFFFFF;
+  --ink-primary: #0F172A;
+  --ink-muted: #475569;
+  --border-subtle: #E2E8F0;
+  --accent-primary: #14532D;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+}

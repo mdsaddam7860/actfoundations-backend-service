@@ -1,0 +1,8 @@
+{
+  "name": "Act Foundations Field Coordinator",
+  "short_name": "Act Field",
+  "start_url": "/admin/fulfillments/mobile",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#14532D"
+}
