@@ -20,6 +20,8 @@ import { adminRouter } from './modules/admin/admin.routes';
 import { postPaymentQueue, proofDispatchQueue, abandonedCheckoutQueue } from './workers/queues';
 import { requireAuth, requireRoles } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
+import { prisma } from './config/prisma';
+
 
 export const app = express();
 
@@ -33,7 +35,38 @@ app.use(
   })
 );
 
-app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'act-foundations-api' }));
+app.get('/health', async (_req, res) => {
+  const startedAt = Date.now();
+  let dbStatus: 'connected' | 'disconnected' = 'disconnected';
+  let dbLatencyMs: number | null = null;
+
+  try {
+    const dbStart = Date.now();
+    await prisma.$queryRaw`SELECT 1`;
+    dbLatencyMs = Date.now() - dbStart;
+    dbStatus = 'connected';
+  } catch {
+    dbStatus = 'disconnected';
+  }
+
+  const healthy = dbStatus === 'connected';
+
+  return res.status(healthy ? 200 : 503).json({
+    success: healthy,
+    data: {
+      status: healthy ? 'ok' : 'degraded',
+      uptimeSec: Math.floor(process.uptime()),
+      responseTimeMs: Date.now() - startedAt,
+      timestamp: new Date().toISOString(),
+      services: {
+        database: {
+          status: dbStatus,
+          latencyMs: dbLatencyMs,
+        },
+      },
+    },
+  });
+});
 
 app.use('/api/v1/webhooks', express.raw({ type: 'application/json' }), webhookRouter);
 app.use(express.json({ limit: '2mb' }));

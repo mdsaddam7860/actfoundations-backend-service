@@ -214,6 +214,7 @@ async function main() {
     },
   ];
 
+
   for (const c of causes) {
     const { tiers, ...causeData } = c;
     const existing = await prisma.cause.findUnique({ where: { slug: c.slug } });
@@ -225,6 +226,101 @@ async function main() {
         },
       });
     }
+  }
+
+  const defaultFundTags = [
+    {
+      code: 'ZAKAT',
+      slug: 'zakat',
+      label: 'Zakat',
+      description: 'Obligatory annual alms distributed strictly to eligible Zakat recipients.',
+      showInNav: true,
+      navHref: '/zakat-in-india',
+      sortOrder: 1,
+      isZakatRingFenced: true,
+      requiresRitualProof: false,
+      defaultFcraPurposeCode: 'ZAKAT_RELIEF',
+      badgeColor: '#14532D',
+      isSystemLocked: true,
+      isActive: true,
+    },
+    {
+      code: 'QURBANI',
+      slug: 'qurbani',
+      label: 'Qurbani',
+      description: 'Shariah-compliant sacrifice executed in India with Dua & media proof.',
+      showInNav: true,
+      navHref: '/qurbani-in-india',
+      sortOrder: 2,
+      isZakatRingFenced: false,
+      requiresRitualProof: true,
+      defaultFcraPurposeCode: 'RELIGIOUS_HUMANITARIAN_RELIEF',
+      badgeColor: '#B45309',
+      isSystemLocked: true,
+      isActive: true,
+    },
+    {
+      code: 'SADAQAH',
+      slug: 'sadaqah',
+      label: 'Sadaqah',
+      description: 'Voluntary charity supporting direct ground relief and water wells.',
+      showInNav: true,
+      navHref: '/water-wells-india',
+      sortOrder: 3,
+      isZakatRingFenced: false,
+      requiresRitualProof: false,
+      defaultFcraPurposeCode: 'RELIGIOUS_HUMANITARIAN_RELIEF',
+      badgeColor: '#15803D',
+      isSystemLocked: false,
+      isActive: true,
+    },
+    {
+      code: 'AQIQAH',
+      slug: 'aqiqah',
+      label: 'Aqiqah',
+      description: 'Newborn Aqeeqah sacrifice in India with beneficiary Dua and proof.',
+      showInNav: false,
+      navHref: '/aqiqah-in-india',
+      sortOrder: 4,
+      isZakatRingFenced: false,
+      requiresRitualProof: true,
+      defaultFcraPurposeCode: 'RELIGIOUS_HUMANITARIAN_RELIEF',
+      badgeColor: '#92400E',
+      isSystemLocked: false,
+      isActive: true,
+    },
+    {
+      code: 'GENERAL',
+      slug: 'general',
+      label: 'General Relief',
+      description: 'Flexible humanitarian support where ground needs are most urgent.',
+      showInNav: true,
+      navHref: '/ramadan-in-india',
+      sortOrder: 5,
+      isZakatRingFenced: false,
+      requiresRitualProof: false,
+      defaultFcraPurposeCode: 'GENERAL_HUMANITARIAN_RELIEF',
+      badgeColor: '#374151',
+      isSystemLocked: false,
+      isActive: true,
+    },
+  ];
+
+  for (const tag of defaultFundTags) {
+    await prisma.fundTagConfig.upsert({
+      where: { code: tag.code },
+      update: {
+        slug: tag.slug,
+        label: tag.label,
+        description: tag.description,
+        isZakatRingFenced: tag.isZakatRingFenced,
+        requiresRitualProof: tag.requiresRitualProof,
+        defaultFcraPurposeCode: tag.defaultFcraPurposeCode,
+        isSystemLocked: tag.isSystemLocked,
+        isActive: true,
+      },
+      create: tag,
+    });
   }
 
   console.log('Seed completed for Act Foundations.');

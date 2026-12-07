@@ -12,6 +12,8 @@ import { uploadProofMedia } from '../../services/media.service';
 import { proofDispatchQueue } from '../../workers/queues';
 import { logAudit } from '../../services/audit.service';
 import { getFxRateToInr } from '../../services/fx.service';
+// import { Currency, FulfillmentStatus, Role } from '@prisma/client';
+import { assertActiveFundTag, revalidateStorefrontTags } from '../fund-tags/fund-tag.service';
 
 export const adminRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -60,11 +62,11 @@ adminRouter.get('/reports/donations', requireRoles(Role.SUPER_ADMIN, Role.FINANC
         ...(currency ? { currency: currency as any } : {}),
         ...(search
           ? {
-              OR: [
-                { publicRef: { contains: String(search), mode: 'insensitive' } },
-                { donorEmail: { contains: String(search), mode: 'insensitive' } },
-              ],
-            }
+            OR: [
+              { publicRef: { contains: String(search), mode: 'insensitive' } },
+              { donorEmail: { contains: String(search), mode: 'insensitive' } },
+            ],
+          }
           : {}),
         ...(fundTag ? { lineItems: { some: { fundTag: fundTag as any } } } : {}),
       },
@@ -319,24 +321,252 @@ adminRouter.post('/fulfillments/:id/dispatch-proof', async (req, res, next) => {
   }
 });
 
-// 6. Causes CRUD
-adminRouter.post('/causes', requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN_MANAGER), async (req, res, next) => {
-  try {
-    const cause = await prisma.cause.create({ data: req.body, include: { tiers: true } });
-    return res.status(201).json({ success: true, data: cause });
-  } catch (e) {
-    next(e);
-  }
+// 6. Causes CRUD (POST, PATCH, PUT with Cause + Tiers support)
+const tierInputSchema = z.object({
+  id: z.string().optional().nullable(),
+  label: z.string().min(1),
+  description: z.string().optional().nullable(),
+  slotsCost: z.number().int().min(0).default(1),
+  pricesMinor: z.record(z.string(), z.number().int().positive()),
+  sortOrder: z.number().int().default(0),
+  isActive: z.boolean().default(true),
+});
+const causePayloadSchema = z.object({
+  slug: z.string().min(2),
+  title: z.string().min(2),
+  subtitle: z.string().optional().nullable(),
+  description: z.string().min(5),
+  category: z.enum([
+    'CORE_ISLAMIC_SEASONAL',
+    'SADAQAH_JARIYAH',
+    'FOOD_HUNGER_RELIEF',
+    'SOCIAL_EDUCATION_WELFARE',
+    'HEALTHCARE_RELIEF',
+  ]),
+  fundTag: z.string().trim().min(1),
+  isRecurringEligible: z.boolean().default(false),
+  requiresRitualData: z.boolean().default(false),
+  fcraPurposeCode: z.string().min(2),
+  targetIndianState: z.string().min(2),
+  is80gEligible: z.boolean().default(true),
+  maxSlotCapacity: z.number().int().positive().optional().nullable(),
+  istCutoffAt: z.string().datetime().optional().nullable(),
+  hijriLabel: z.string().optional().nullable(),
+  gregorianLabel: z.string().optional().nullable(),
+  heroImageUrl: z.string().url().optional().nullable(),
+  seoTitle: z.string().optional().nullable(),
+  seoDescription: z.string().optional().nullable(),
+  isPublished: z.boolean().default(false),
+  tiers: z.array(tierInputSchema).optional(),
 });
 
-adminRouter.patch('/causes/:id', requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN_MANAGER), async (req, res, next) => {
+// CREATE Cause + Tiers
+adminRouter.post(
+  '/causes',
+  requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN_MANAGER),
+  validateBody(causePayloadSchema),
+  async (req, res, next) => {
+    try {
+      const { tiers, istCutoffAt, ...causeData } = req.body as z.infer<typeof causePayloadSchema>;
+
+      // Validate fundTag against active FundTagConfig rows in DB & normalize code
+      const tagConfig = await assertActiveFundTag(causeData.fundTag, 'cause.create');
+
+      const cause = await prisma.cause.create({
+        data: {
+          ...causeData,
+          fundTag: tagConfig.code,
+          fcraPurposeCode:
+            causeData.fcraPurposeCode ||
+            tagConfig.defaultFcraPurposeCode ||
+            'GENERAL_HUMANITARIAN_RELIEF',
+          istCutoffAt: istCutoffAt ? new Date(istCutoffAt) : null,
+          ...(tiers?.length
+            ? {
+              tiers: {
+                create: tiers.map(({ id: _id, ...t }) => t),
+              },
+            }
+            : {}),
+        },
+        include: { tiers: { orderBy: { sortOrder: 'asc' } } },
+      });
+
+      await logAudit({
+        actorId: req.user!.sub,
+        action: 'CAUSE_CREATED',
+        entityType: 'Cause',
+        entityId: cause.id,
+        ipAddress: req.ip,
+      });
+      await revalidateStorefrontTags(['causes', 'fund-tags']);
+
+      return res.status(201).json({ success: true, data: cause });
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
+// UPDATE Cause + Tiers (Shared handler for PATCH and PUT)
+const updateCauseHandler = async (req: any, res: any, next: any) => {
   try {
-    const cause = await prisma.cause.update({ where: { id: String(req.params.id) }, data: req.body, include: { tiers: true } });
+    const id = String(req.params.id);
+    const parsed = causePayloadSchema.partial().parse(req.body);
+    const { tiers, istCutoffAt, ...causeData } = parsed;
+
+    let normalizedFundTag: string | undefined;
+    if (causeData.fundTag !== undefined) {
+      const tagConfig = await assertActiveFundTag(causeData.fundTag, 'cause.update');
+      normalizedFundTag = tagConfig.code;
+    }
+
+    const cause = await prisma.$transaction(async (tx) => {
+      if (tiers) {
+        const existingTiers = await tx.causeTier.findMany({
+          where: { causeId: id },
+          select: { id: true },
+        });
+        const existingIdSet = new Set(existingTiers.map((t) => t.id));
+
+        const matchedExistingIds = tiers
+          .filter((t) => t.id && existingIdSet.has(t.id))
+          .map((t) => t.id as string);
+
+        await tx.causeTier.updateMany({
+          where: {
+            causeId: id,
+            ...(matchedExistingIds.length ? { id: { notIn: matchedExistingIds } } : {}),
+          },
+          data: { isActive: false },
+        });
+
+        for (const tier of tiers) {
+          const { id: tierId, ...tierFields } = tier;
+          if (tierId && existingIdSet.has(tierId)) {
+            await tx.causeTier.update({ where: { id: tierId }, data: tierFields });
+          } else {
+            await tx.causeTier.create({ data: { ...tierFields, causeId: id } });
+          }
+        }
+      }
+
+      return tx.cause.update({
+        where: { id },
+        data: {
+          ...causeData,
+          ...(normalizedFundTag !== undefined ? { fundTag: normalizedFundTag } : {}),
+          ...(istCutoffAt !== undefined ? { istCutoffAt: istCutoffAt ? new Date(istCutoffAt) : null } : {}),
+        },
+        include: { tiers: { orderBy: { sortOrder: 'asc' } } },
+      });
+    });
+
+    await logAudit({
+      actorId: req.user!.sub,
+      action: 'CAUSE_UPDATED',
+      entityType: 'Cause',
+      entityId: cause.id,
+      ipAddress: req.ip,
+    });
+    await revalidateStorefrontTags(['causes', 'fund-tags']);
+
     return res.json({ success: true, data: cause });
   } catch (e) {
     next(e);
   }
-});
+};
+
+// DELETE (or Archive/Unpublish if referenced by donations/fundraisers) Cause
+adminRouter.delete(
+  '/causes/:id',
+  requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN_MANAGER),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+
+      const cause = await prisma.cause.findUnique({
+        where: { id },
+        include: {
+          _count: {
+            select: { lineItems: true, fundraisers: true },
+          },
+        },
+      });
+
+      if (!cause) {
+        return res.status(404).json({
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'Campaign cause not found' },
+        });
+      }
+
+      const hasHistory = cause._count.lineItems > 0 || cause._count.fundraisers > 0;
+
+      if (hasHistory) {
+        await prisma.$transaction([
+          prisma.causeTier.updateMany({
+            where: { causeId: id },
+            data: { isActive: false },
+          }),
+          prisma.cause.update({
+            where: { id },
+            data: { isPublished: false },
+          }),
+        ]);
+
+        await logAudit({
+          actorId: req.user!.sub,
+          action: 'CAUSE_ARCHIVED',
+          entityType: 'Cause',
+          entityId: id,
+          metadata: {
+            lineItemsCount: cause._count.lineItems,
+            fundraisersCount: cause._count.fundraisers,
+          },
+          ipAddress: req.ip,
+        });
+
+        await revalidateStorefrontTags(['causes', 'fund-tags']);
+
+        return res.json({
+          success: true,
+          data: {
+            id,
+            deleted: false,
+            archived: true,
+            message: 'Campaign has existing donations/fundraisers; unpublished and deactivated tiers to preserve audit records.',
+          },
+        });
+      }
+
+      await prisma.$transaction([
+        prisma.causeTier.deleteMany({ where: { causeId: id } }),
+        prisma.cause.delete({ where: { id } }),
+      ]);
+
+      await logAudit({
+        actorId: req.user!.sub,
+        action: 'CAUSE_DELETED',
+        entityType: 'Cause',
+        entityId: id,
+        ipAddress: req.ip,
+      });
+
+      await revalidateStorefrontTags(['causes', 'fund-tags']);
+
+      return res.json({
+        success: true,
+        data: { id, deleted: true, archived: false },
+      });
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
+adminRouter.patch('/causes/:id', requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN_MANAGER), updateCauseHandler);
+adminRouter.put('/causes/:id', requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN_MANAGER), updateCauseHandler);
 
 // 7. CMS Modular Block Pages CRUD + Publish & Next.js Revalidation
 adminRouter.get('/cms/pages', requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN_MANAGER), async (_req, res, next) => {
@@ -362,7 +592,7 @@ adminRouter.put('/cms/pages/:slug', requireRoles(Role.SUPER_ADMIN, Role.CAMPAIGN
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-revalidate-secret': process.env.NEXT_REVALIDATE_SECRET || '' },
         body: JSON.stringify({ path: `/${page.slug}` }),
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return res.json({ success: true, data: page });

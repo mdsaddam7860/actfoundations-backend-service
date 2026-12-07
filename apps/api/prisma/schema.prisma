@@ -7,6 +7,339 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id            String              @id @default(cuid())
+  email         String              @unique
+  phone         String?
+  firstName     String
+  lastName      String
+  role          Role                @default(DONOR)
+  passwordHash  String?
+  totpSecret    String?
+  totpEnabled   Boolean             @default(false)
+  isActive      Boolean             @default(true)
+  assignedState String?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  auditLogs     AuditLog[]
+  donations     DonationOrder[]
+  otpTokens     OtpToken[]
+  fundraisers   PeerFundraiser[]
+  refreshTokens RefreshToken[]
+  assignedTasks RitualFulfillment[] @relation("CoordinatorTasks")
+
+  @@index([role, isActive])
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model OtpToken {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model Cause {
+  id                  String             @id @default(cuid())
+  slug                String             @unique
+  title               String
+  subtitle            String?
+  description         String
+  category            CauseCategory
+  fundTag             String             @default("GENERAL")
+  isRecurringEligible Boolean            @default(false)
+  requiresRitualData  Boolean            @default(false)
+  fcraPurposeCode     String
+  targetIndianState   String
+  executionMode       ExecutionMode      @default(DIRECT_EXECUTION)
+  is80gEligible       Boolean            @default(true)
+  maxSlotCapacity     Int?
+  soldSlots           Int                @default(0)
+  istCutoffAt         DateTime?
+  hijriLabel          String?
+  gregorianLabel      String?
+  heroImageUrl        String?
+  seoTitle            String?
+  seoDescription      String?
+  isPublished         Boolean            @default(false)
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+  tiers               CauseTier[]
+  lineItems           DonationLineItem[]
+  fundraisers         PeerFundraiser[]
+
+  @@index([slug, isPublished])
+  @@index([fundTag, category])
+}
+
+model CauseTier {
+  id          String             @id @default(cuid())
+  causeId     String
+  label       String
+  description String?
+  slotsCost   Int                @default(1)
+  pricesMinor Json
+  sortOrder   Int                @default(0)
+  isActive    Boolean            @default(true)
+  cause       Cause              @relation(fields: [causeId], references: [id], onDelete: Cascade)
+  lineItems   DonationLineItem[]
+
+  @@index([causeId])
+}
+
+model PeerFundraiser {
+  id           String          @id @default(cuid())
+  slug         String          @unique
+  creatorId    String
+  causeId      String
+  title        String
+  inMemoryOf   String?
+  story        String
+  goalCurrency Currency        @default(USD)
+  goalMinor    Int
+  raisedMinor  Int             @default(0)
+  isApproved   Boolean         @default(true)
+  isActive     Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  donations    DonationOrder[]
+  cause        Cause           @relation(fields: [causeId], references: [id])
+  creator      User            @relation(fields: [creatorId], references: [id])
+
+  @@index([slug, isActive])
+}
+
+model DonationOrder {
+  id                 String             @id @default(cuid())
+  publicRef          String             @unique
+  idempotencyKey     String             @unique
+  donorId            String?
+  fundraiserId       String?
+  donorEmail         String
+  donorPhone         String?
+  donorFirstName     String
+  donorLastName      String
+  isAnonymous        Boolean            @default(false)
+  currency           Currency
+  totalMinor         Int
+  fxRateToInr        Decimal            @db.Decimal(12, 6)
+  inrEquivalentMinor Int
+  gateway            PaymentGateway
+  gatewayOrderId     String?            @unique
+  gatewayPaymentId   String?            @unique
+  gatewaySubId       String?
+  isRecurring        Boolean            @default(false)
+  paymentStatus      PaymentStatus      @default(PENDING)
+  paidAt             DateTime?
+  metaEventId        String             @unique
+  fbp                String?
+  fbc                String?
+  fbclid             String?
+  utmSource          String?
+  utmMedium          String?
+  utmCampaign        String?
+  utmContent         String?
+  utmTerm            String?
+  clientIp           String?
+  clientUserAgent    String?
+  marketingConsent   Boolean            @default(false)
+  receiptUrl         String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  complianceRecord   ComplianceRecord?
+  lineItems          DonationLineItem[]
+  donor              User?              @relation(fields: [donorId], references: [id])
+  fundraiser         PeerFundraiser?    @relation(fields: [fundraiserId], references: [id])
+  metaCapiLogs       MetaCapiLog[]
+
+  @@index([publicRef])
+  @@index([paymentStatus, paidAt])
+  @@index([donorEmail])
+}
+
+model DonationLineItem {
+  id               String             @id @default(cuid())
+  orderId          String
+  causeId          String
+  tierId           String?
+  fundTag          String
+  quantity         Int                @default(1)
+  unitAmountMinor  Int
+  totalAmountMinor Int
+  slotsReserved    Int                @default(0)
+  cause            Cause              @relation(fields: [causeId], references: [id])
+  order            DonationOrder      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tier             CauseTier?         @relation(fields: [tierId], references: [id])
+  fulfillment      RitualFulfillment?
+
+  @@index([orderId])
+  @@index([causeId, fundTag])
+}
+
+model RitualFulfillment {
+  id                     String            @id @default(cuid())
+  lineItemId             String            @unique
+  beneficiaryNamesForDua String[]
+  animalOrShareOption    String?
+  preferredIndianState   String?
+  assignedDistrict       String?
+  specialInstructions    String?
+  coordinatorId          String?
+  status                 FulfillmentStatus @default(QUEUED)
+  whatsappDispatchStatus DispatchStatus    @default(NOT_SENT)
+  emailDispatchStatus    DispatchStatus    @default(NOT_SENT)
+  dispatchError          String?
+  scheduledFor           DateTime?
+  executedAt             DateTime?
+  proofSentAt            DateTime?
+  proofMediaUrls         String[]
+  whatsappMediaUrls      String[]
+  geoLat                 Decimal?          @db.Decimal(9, 6)
+  geoLng                 Decimal?          @db.Decimal(9, 6)
+  coordinatorNotes       String?
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+  coordinator            User?             @relation("CoordinatorTasks", fields: [coordinatorId], references: [id])
+  lineItem               DonationLineItem  @relation(fields: [lineItemId], references: [id], onDelete: Cascade)
+
+  @@index([status, preferredIndianState, assignedDistrict])
+  @@index([coordinatorId, status])
+}
+
+model ComplianceRecord {
+  id                     String        @id @default(cuid())
+  orderId                String        @unique
+  isForeignContribution  Boolean
+  donorNationality       String
+  donorCountry           String
+  donorAddress           String?
+  donorPan               String?
+  kycNotes               String?
+  fcraPurposeCodes       String[]
+  targetIndianStates     String[]
+  isDirectExecution      Boolean       @default(true)
+  exceeds50kInrThreshold Boolean       @default(false)
+  is80gEligible          Boolean       @default(false)
+  receiptSerialNumber    String?       @unique
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  order                  DonationOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([isForeignContribution, exceeds50kInrThreshold])
+  @@index([receiptSerialNumber])
+}
+
+model ExpenseLedger {
+  id             String   @id @default(cuid())
+  fiscalYear     String
+  isFcraAccount  Boolean
+  isAdminExpense Boolean
+  category       String
+  amountInrMinor Int
+  description    String
+  incurredAt     DateTime
+  createdById    String
+  createdAt      DateTime @default(now())
+
+  @@index([fiscalYear, isFcraAccount, isAdminExpense])
+}
+
+model CmsPage {
+  id             String    @id @default(cuid())
+  slug           String    @unique
+  title          String
+  blocks         Json
+  seoTitle       String?
+  seoDescription String?
+  isPublished    Boolean   @default(false)
+  publishedAt    DateTime?
+  updatedAt      DateTime  @updatedAt
+  createdAt      DateTime  @default(now())
+}
+
+model ImpactStory {
+  id            String    @id @default(cuid())
+  slug          String    @unique
+  title         String
+  excerpt       String
+  body          String
+  indianState   String
+  coverImageUrl String
+  publishedAt   DateTime?
+  isPublished   Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([isPublished, publishedAt])
+}
+
+model MetaCapiLog {
+  id           String         @id @default(cuid())
+  orderId      String?
+  eventName    String
+  eventId      String
+  apiVersion   String         @default("v27.0")
+  httpStatus   Int
+  success      Boolean
+  responseBody Json?
+  errorMessage String?
+  createdAt    DateTime       @default(now())
+  order        DonationOrder? @relation(fields: [orderId], references: [id])
+
+  @@index([eventId])
+  @@index([success, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+  actor      User?    @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+}
+
+model FundTagConfig {
+  id                     String   @id @default(cuid())
+  code                   String   @unique // e.g., "ZAKAT", "FIDYAH", "ORPHAN_KAFALAH"
+  slug                   String   @unique // e.g., "zakat", "fidyah"
+  label                  String   // Display name in navbar & badges
+  description            String?
+  showInNav              Boolean  @default(false)
+  navHref                String?  // Optional override (e.g., "/zakat-in-india")
+  sortOrder              Int      @default(0)
+  isZakatRingFenced      Boolean  @default(false) // 100% policy, 0% admin fee
+  requiresRitualProof    Boolean  @default(false) // Enables Dua names & proof queue
+  defaultFcraPurposeCode String?  // e.g., "FCRA-REL-01"
+  badgeColor             String   @default("#14532D")
+  isSystemLocked         Boolean  @default(false) // Blocks deletion of core ZAKAT/QURBANI
+  isActive               Boolean  @default(true)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+}
+
 enum Role {
   SUPER_ADMIN
   FINANCE_COMPLIANCE
@@ -71,345 +404,4 @@ enum DispatchStatus {
 
 enum ExecutionMode {
   DIRECT_EXECUTION
-}
-
-model User {
-  id            String   @id @default(cuid())
-  email         String   @unique
-  phone         String?
-  firstName     String
-  lastName      String
-  role          Role     @default(DONOR)
-  passwordHash  String?
-  totpSecret    String?
-  totpEnabled   Boolean  @default(false)
-  isActive      Boolean  @default(true)
-  assignedState String?
-
-  refreshTokens RefreshToken[]
-  otpTokens     OtpToken[]
-  donations     DonationOrder[]
-  fundraisers   PeerFundraiser[]
-  assignedTasks RitualFulfillment[] @relation("CoordinatorTasks")
-  auditLogs     AuditLog[]
-
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  @@index([role, isActive])
-}
-
-model RefreshToken {
-  id        String    @id @default(cuid())
-  tokenHash String    @unique
-  userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
-
-  @@index([userId])
-}
-
-model OtpToken {
-  id        String    @id @default(cuid())
-  userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  codeHash  String
-  expiresAt DateTime
-  usedAt    DateTime?
-  createdAt DateTime  @default(now())
-
-  @@index([userId, expiresAt])
-}
-
-model Cause {
-  id                  String        @id @default(cuid())
-  slug                String        @unique
-  title               String
-  subtitle            String?
-  description         String        @db.Text
-  category            CauseCategory
-  fundTag             FundTag
-  isRecurringEligible Boolean       @default(false)
-  requiresRitualData  Boolean       @default(false)
-
-  fcraPurposeCode     String
-  targetIndianState   String
-  executionMode       ExecutionMode @default(DIRECT_EXECUTION)
-  is80gEligible       Boolean       @default(true)
-
-  maxSlotCapacity     Int?
-  soldSlots           Int           @default(0)
-  istCutoffAt         DateTime?
-  hijriLabel          String?
-  gregorianLabel      String?
-
-  heroImageUrl        String?
-  seoTitle            String?
-  seoDescription      String?
-  isPublished         Boolean       @default(false)
-
-  tiers               CauseTier[]
-  lineItems           DonationLineItem[]
-  fundraisers         PeerFundraiser[]
-
-  createdAt           DateTime      @default(now())
-  updatedAt           DateTime      @updatedAt
-
-  @@index([slug, isPublished])
-  @@index([fundTag, category])
-}
-
-model CauseTier {
-  id          String   @id @default(cuid())
-  causeId     String
-  cause       Cause    @relation(fields: [causeId], references: [id], onDelete: Cascade)
-  label       String
-  description String?
-  slotsCost   Int      @default(1)
-  pricesMinor Json
-  sortOrder   Int      @default(0)
-  isActive    Boolean  @default(true)
-
-  lineItems   DonationLineItem[]
-
-  @@index([causeId])
-}
-
-model PeerFundraiser {
-  id           String   @id @default(cuid())
-  slug         String   @unique
-  creatorId    String
-  creator      User     @relation(fields: [creatorId], references: [id])
-  causeId      String
-  cause        Cause    @relation(fields: [causeId], references: [id])
-  title        String
-  inMemoryOf   String?
-  story        String   @db.Text
-  goalCurrency Currency @default(USD)
-  goalMinor    Int
-  raisedMinor  Int      @default(0)
-  isApproved   Boolean  @default(true)
-  isActive     Boolean  @default(true)
-
-  donations    DonationOrder[]
-
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  @@index([slug, isActive])
-}
-
-model DonationOrder {
-  id                 String          @id @default(cuid())
-  publicRef          String          @unique
-  idempotencyKey     String          @unique
-  donorId            String?
-  donor              User?           @relation(fields: [donorId], references: [id])
-  fundraiserId       String?
-  fundraiser         PeerFundraiser? @relation(fields: [fundraiserId], references: [id])
-
-  donorEmail         String
-  donorPhone         String?
-  donorFirstName     String
-  donorLastName      String
-  isAnonymous        Boolean         @default(false)
-
-  currency           Currency
-  totalMinor         Int
-  fxRateToInr        Decimal         @db.Decimal(12, 6)
-  inrEquivalentMinor Int
-
-  gateway            PaymentGateway
-  gatewayOrderId     String?         @unique
-  gatewayPaymentId   String?         @unique
-  gatewaySubId       String?
-  isRecurring        Boolean         @default(false)
-  paymentStatus      PaymentStatus   @default(PENDING)
-  paidAt             DateTime?
-
-  metaEventId        String          @unique
-  fbp                String?
-  fbc                String?
-  fbclid             String?
-  utmSource          String?
-  utmMedium          String?
-  utmCampaign        String?
-  utmContent         String?
-  utmTerm            String?
-  clientIp           String?
-  clientUserAgent    String?
-  marketingConsent   Boolean         @default(false)
-
-  receiptUrl         String?
-
-  lineItems          DonationLineItem[]
-  complianceRecord   ComplianceRecord?
-  metaCapiLogs       MetaCapiLog[]
-
-  createdAt          DateTime        @default(now())
-  updatedAt          DateTime        @updatedAt
-
-  @@index([publicRef])
-  @@index([paymentStatus, paidAt])
-  @@index([donorEmail])
-}
-
-model DonationLineItem {
-  id               String        @id @default(cuid())
-  orderId          String
-  order            DonationOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  causeId          String
-  cause            Cause         @relation(fields: [causeId], references: [id])
-  tierId           String?
-  tier             CauseTier?    @relation(fields: [tierId], references: [id])
-
-  fundTag          FundTag
-  quantity         Int           @default(1)
-  unitAmountMinor  Int
-  totalAmountMinor Int
-  slotsReserved    Int           @default(0)
-
-  fulfillment      RitualFulfillment?
-
-  @@index([orderId])
-  @@index([causeId, fundTag])
-}
-
-model RitualFulfillment {
-  id                     String            @id @default(cuid())
-  lineItemId             String            @unique
-  lineItem               DonationLineItem  @relation(fields: [lineItemId], references: [id], onDelete: Cascade)
-
-  beneficiaryNamesForDua String[]
-  animalOrShareOption    String?
-  preferredIndianState   String?
-  assignedDistrict       String?
-  specialInstructions    String?
-
-  coordinatorId          String?
-  coordinator            User?             @relation("CoordinatorTasks", fields: [coordinatorId], references: [id])
-  status                 FulfillmentStatus @default(QUEUED)
-  whatsappDispatchStatus DispatchStatus    @default(NOT_SENT)
-  emailDispatchStatus    DispatchStatus    @default(NOT_SENT)
-  dispatchError          String?
-  scheduledFor           DateTime?
-  executedAt             DateTime?
-  proofSentAt            DateTime?
-
-  proofMediaUrls         String[]
-  whatsappMediaUrls      String[]
-  geoLat                 Decimal?          @db.Decimal(9, 6)
-  geoLng                 Decimal?          @db.Decimal(9, 6)
-  coordinatorNotes       String?
-
-  createdAt              DateTime          @default(now())
-  updatedAt              DateTime          @updatedAt
-
-  @@index([status, preferredIndianState, assignedDistrict])
-  @@index([coordinatorId, status])
-}
-
-model ComplianceRecord {
-  id                     String        @id @default(cuid())
-  orderId                String        @unique
-  order                  DonationOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
-
-  isForeignContribution  Boolean
-  donorNationality       String
-  donorCountry           String
-  donorAddress           String?
-  donorPan               String?
-  kycNotes               String?
-
-  fcraPurposeCodes       String[]
-  targetIndianStates     String[]
-  isDirectExecution      Boolean       @default(true)
-
-  exceeds50kInrThreshold Boolean       @default(false)
-  is80gEligible          Boolean       @default(false)
-  receiptSerialNumber    String?       @unique
-
-  createdAt              DateTime      @default(now())
-  updatedAt              DateTime      @updatedAt
-
-  @@index([isForeignContribution, exceeds50kInrThreshold])
-  @@index([receiptSerialNumber])
-}
-
-model ExpenseLedger {
-  id             String   @id @default(cuid())
-  fiscalYear     String
-  isFcraAccount  Boolean
-  isAdminExpense Boolean
-  category       String
-  amountInrMinor Int
-  description    String
-  incurredAt     DateTime
-  createdById    String
-  createdAt      DateTime @default(now())
-
-  @@index([fiscalYear, isFcraAccount, isAdminExpense])
-}
-
-model CmsPage {
-  id             String    @id @default(cuid())
-  slug           String    @unique
-  title          String
-  blocks         Json
-  seoTitle       String?
-  seoDescription String?
-  isPublished    Boolean   @default(false)
-  publishedAt    DateTime?
-  updatedAt      DateTime  @updatedAt
-  createdAt      DateTime  @default(now())
-}
-
-model ImpactStory {
-  id            String    @id @default(cuid())
-  slug          String    @unique
-  title         String
-  excerpt       String
-  body          String    @db.Text
-  indianState   String
-  coverImageUrl String
-  publishedAt   DateTime?
-  isPublished   Boolean   @default(false)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-
-  @@index([isPublished, publishedAt])
-}
-
-model MetaCapiLog {
-  id           String         @id @default(cuid())
-  orderId      String?
-  order        DonationOrder? @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  eventName    String
-  eventId      String
-  apiVersion   String         @default("v27.0")
-  httpStatus   Int
-  success      Boolean
-  responseBody Json?
-  errorMessage String?
-  createdAt    DateTime       @default(now())
-
-  @@index([eventId])
-  @@index([success, createdAt])
-}
-
-model AuditLog {
-  id         String   @id @default(cuid())
-  actorId    String?
-  actor      User?    @relation(fields: [actorId], references: [id])
-  action     String
-  entityType String
-  entityId   String
-  metadata   Json?
-  ipAddress  String?
-  createdAt  DateTime @default(now())
-
-  @@index([entityType, entityId])
-  @@index([actorId, createdAt])
 }

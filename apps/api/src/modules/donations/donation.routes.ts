@@ -4,10 +4,12 @@ import { z } from 'zod';
 import { Currency, PaymentGateway } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { validateBody } from '../../middleware/validate';
+import { AppError } from '../../middleware/errorHandler';
 import { getFxRateToInr } from '../../services/fx.service';
 import { createStripeIntent } from '../../services/stripe.service';
 import { createRazorpayOrder } from '../../services/razorpay.service';
 import { abandonedCheckoutQueue } from '../../workers/queues';
+import { assertActiveFundTag } from '../fund-tags/fund-tag.service';
 
 export const donationRouter = Router();
 
@@ -16,42 +18,43 @@ export const createIntentSchema = z.object({
   currency: z.nativeEnum(Currency),
   isRecurring: z.boolean().default(false),
   isAnonymous: z.boolean().default(false),
-  fundraiserSlug: z.string().optional(),
+  fundraiserSlug: z.string().trim().optional(),
   donor: z.object({
     email: z.string().email(),
-    phone: z.string().optional(),
-    firstName: z.string().min(1),
-    lastName: z.string().min(1),
-    nationality: z.string().length(2),
-    country: z.string().length(2),
-    address: z.string().optional(),
-    pan: z.string().optional(),
+    phone: z.string().trim().optional(),
+    firstName: z.string().trim().min(1),
+    lastName: z.string().trim().min(1),
+    nationality: z.string().trim().length(2),
+    country: z.string().trim().length(2),
+    address: z.string().trim().optional(),
+    pan: z.string().trim().optional(),
   }),
   attribution: z.object({
-    metaEventId: z.string().min(8),
-    fbp: z.string().optional(),
-    fbc: z.string().optional(),
-    fbclid: z.string().optional(),
-    utmSource: z.string().optional(),
-    utmMedium: z.string().optional(),
-    utmCampaign: z.string().optional(),
-    utmContent: z.string().optional(),
-    utmTerm: z.string().optional(),
+    metaEventId: z.string().trim().min(8),
+    fbp: z.string().trim().optional(),
+    fbc: z.string().trim().optional(),
+    fbclid: z.string().trim().optional(),
+    utmSource: z.string().trim().optional(),
+    utmMedium: z.string().trim().optional(),
+    utmCampaign: z.string().trim().optional(),
+    utmContent: z.string().trim().optional(),
+    utmTerm: z.string().trim().optional(),
     marketingConsent: z.boolean().default(false),
   }),
   items: z
     .array(
       z.object({
-        causeId: z.string(),
-        tierId: z.string().optional(),
+        causeId: z.string().trim().min(1),
+        tierId: z.string().trim().optional(),
+        fundTag: z.string().trim().min(1).optional(),
         quantity: z.number().int().min(1).max(50),
         customUnitMinor: z.number().int().positive().optional(),
         ritual: z
           .object({
-            beneficiaryNamesForDua: z.array(z.string().min(1)).default([]),
-            animalOrShareOption: z.string().optional(),
-            preferredIndianState: z.string().optional(),
-            specialInstructions: z.string().max(500).optional(),
+            beneficiaryNamesForDua: z.array(z.string().trim().min(1)).default([]),
+            animalOrShareOption: z.string().trim().optional(),
+            preferredIndianState: z.string().trim().optional(),
+            specialInstructions: z.string().trim().max(500).optional(),
           })
           .optional(),
       })
@@ -61,50 +64,157 @@ export const createIntentSchema = z.object({
 
 donationRouter.post('/intent', validateBody(createIntentSchema), async (req, res, next) => {
   try {
-    const idempotencyKey = (req.headers['idempotency-key'] as string) || req.body.idempotencyKey;
-    if (!idempotencyKey) {
-      return res.status(400).json({ success: false, error: { code: 'MISSING_IDEMPOTENCY_KEY', message: 'Idempotency-Key header is required' } });
+    const headerKey = req.header('idempotency-key') || req.header('Idempotency-Key');
+    const bodyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+    const idempotencyKey = (headerKey ? headerKey.trim() : '') || bodyKey;
+
+    if (!idempotencyKey || idempotencyKey.length < 16) {
+      throw new AppError(
+        400,
+        'Idempotency-Key header (min 16 characters) is required',
+        'MISSING_IDEMPOTENCY_KEY',
+        undefined,
+        'donation.intent.idempotency'
+      );
     }
 
-    const existing = await prisma.donationOrder.findUnique({ where: { idempotencyKey }, include: { lineItems: true } });
+    const existing = await prisma.donationOrder.findUnique({
+      where: { idempotencyKey },
+      include: { lineItems: true },
+    });
     if (existing) {
-      return res.status(200).json({ success: true, data: { order: existing, reused: true } });
+      return res.status(200).json({
+        success: true,
+        data: {
+          order: existing,
+          orderId: existing.id,
+          publicRef: existing.publicRef,
+          gateway: existing.gateway,
+          gatewayOrderId: existing.gatewayOrderId,
+          currency: existing.currency,
+          totalMinor: existing.totalMinor,
+          metaEventId: existing.metaEventId,
+          reused: true,
+        },
+      });
     }
 
     const input = req.body as z.infer<typeof createIntentSchema>;
     const causeIds = [...new Set(input.items.map((i) => i.causeId))];
-    const causes = await prisma.cause.findMany({ where: { id: { in: causeIds }, isPublished: true }, include: { tiers: true } });
+    const causes = await prisma.cause.findMany({
+      where: { id: { in: causeIds }, isPublished: true },
+      include: { tiers: true },
+    });
     const causeMap = new Map(causes.map((c) => [c.id, c]));
 
     const nowUtc = new Date();
     let totalMinor = 0;
 
-    const preparedItems = input.items.map((item) => {
+    const preparedItems: Array<{
+      cause: (typeof causes)[number];
+      tierId?: string;
+      fundTagCode: string;
+      quantity: number;
+      unitMinor: number;
+      lineTotal: number;
+      slotsNeeded: number;
+      ritual?: (typeof input.items)[number]['ritual'];
+    }> = [];
+
+    for (const item of input.items) {
       const cause = causeMap.get(item.causeId);
-      if (!cause) throw new Error(`Cause not found: ${item.causeId}`);
-      if (cause.istCutoffAt && nowUtc > cause.istCutoffAt) {
-        throw new Error(`IST cutoff passed for ${cause.title}`);
+      if (!cause || !cause.isPublished) {
+        throw new AppError(
+          404,
+          `Cause not found: ${item.causeId}`,
+          'CAUSE_NOT_FOUND',
+          { causeId: item.causeId },
+          'donation.intent.cause'
+        );
       }
+
+      if (cause.istCutoffAt && nowUtc > cause.istCutoffAt) {
+        throw new AppError(
+          422,
+          `IST cutoff passed for ${cause.title}`,
+          'IST_CUTOFF_PASSED',
+          { causeId: cause.id, istCutoffAt: cause.istCutoffAt.toISOString() },
+          'donation.intent.cutoff'
+        );
+      }
+
+      const tagConfig = await assertActiveFundTag(
+        item.fundTag || cause.fundTag,
+        'donation.intent.fundTag'
+      );
 
       let unitMinor = item.customUnitMinor;
       let slotsNeeded = 0;
+
       if (item.tierId) {
         const tier = cause.tiers.find((t) => t.id === item.tierId && t.isActive);
-        if (!tier) throw new Error(`Invalid tier for ${cause.title}`);
-        const prices = tier.pricesMinor as Record<string, number>;
+        if (!tier) {
+          throw new AppError(
+            422,
+            `Invalid tier for ${cause.title}`,
+            'INVALID_TIER',
+            { causeId: cause.id, tierId: item.tierId },
+            'donation.intent.tier'
+          );
+        }
+        const prices = (tier.pricesMinor ?? {}) as Record<string, number>;
         unitMinor = prices[input.currency];
-        if (!unitMinor) throw new Error(`Currency ${input.currency} unavailable for tier`);
+        if (!unitMinor) {
+          throw new AppError(
+            422,
+            `Currency ${input.currency} unavailable for tier`,
+            'CURRENCY_UNAVAILABLE',
+            { causeId: cause.id, tierId: tier.id, currency: input.currency },
+            'donation.intent.currency'
+          );
+        }
         slotsNeeded = tier.slotsCost * item.quantity;
       }
-      if (!unitMinor) throw new Error(`Amount required for ${cause.title}`);
+
+      if (!unitMinor) {
+        throw new AppError(
+          422,
+          `Amount required for ${cause.title}`,
+          'AMOUNT_REQUIRED',
+          { causeId: cause.id },
+          'donation.intent.amount'
+        );
+      }
+
       if (cause.maxSlotCapacity !== null && cause.soldSlots + slotsNeeded > cause.maxSlotCapacity) {
-        throw new Error(`Insufficient slot capacity for ${cause.title}`);
+        throw new AppError(
+          409,
+          `Insufficient slot capacity for ${cause.title}`,
+          'INSUFFICIENT_SLOTS',
+          {
+            causeId: cause.id,
+            maxSlotCapacity: cause.maxSlotCapacity,
+            soldSlots: cause.soldSlots,
+            slotsNeeded,
+          },
+          'donation.intent.slots'
+        );
       }
 
       const lineTotal = unitMinor * item.quantity;
       totalMinor += lineTotal;
-      return { cause, tierId: item.tierId, quantity: item.quantity, unitMinor, lineTotal, slotsNeeded, ritual: item.ritual };
-    });
+
+      preparedItems.push({
+        cause,
+        tierId: item.tierId,
+        fundTagCode: tagConfig.code,
+        quantity: item.quantity,
+        unitMinor,
+        lineTotal,
+        slotsNeeded,
+        ritual: item.ritual,
+      });
+    }
 
     let fundraiserId: string | undefined;
     if (input.fundraiserSlug) {
@@ -114,18 +224,22 @@ donationRouter.post('/intent', validateBody(createIntentSchema), async (req, res
 
     const fxRateToInr = await getFxRateToInr(input.currency);
     const inrEquivalentMinor = Math.round(totalMinor * fxRateToInr);
-    const gateway: PaymentGateway = input.currency === 'INR' && input.donor.nationality === 'IN' ? 'RAZORPAY' : 'STRIPE';
+    const normalizedNationality = input.donor.nationality.toUpperCase();
+    const normalizedCountry = input.donor.country.toUpperCase();
+
+    const gateway: PaymentGateway =
+      input.currency === 'INR' && normalizedNationality === 'IN' ? 'RAZORPAY' : 'STRIPE';
     const publicRef = `ACT-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
     const gw =
       gateway === 'STRIPE'
         ? await createStripeIntent({
-            amountMinor: totalMinor,
-            currency: input.currency,
-            publicRef,
-            donorEmail: input.donor.email,
-            isRecurring: input.isRecurring,
-          })
+          amountMinor: totalMinor,
+          currency: input.currency,
+          publicRef,
+          donorEmail: input.donor.email,
+          isRecurring: input.isRecurring,
+        })
         : await createRazorpayOrder({ amountMinor: totalMinor, receipt: publicRef });
 
     const order = await prisma.donationOrder.create({
@@ -157,53 +271,59 @@ donationRouter.post('/intent', validateBody(createIntentSchema), async (req, res
         utmTerm: input.attribution.utmTerm,
         marketingConsent: input.attribution.marketingConsent,
         clientIp: req.ip,
-        clientUserAgent: req.headers['user-agent'],
+        clientUserAgent: req.get('user-agent'),
         lineItems: {
           create: preparedItems.map((p) => ({
             causeId: p.cause.id,
             tierId: p.tierId,
-            fundTag: p.cause.fundTag,
+            fundTag: p.fundTagCode,
             quantity: p.quantity,
             unitAmountMinor: p.unitMinor,
             totalAmountMinor: p.lineTotal,
             slotsReserved: p.slotsNeeded,
             ...(p.cause.requiresRitualData
               ? {
-                  fulfillment: {
-                    create: {
-                      beneficiaryNamesForDua: p.ritual?.beneficiaryNamesForDua ?? [],
-                      animalOrShareOption: p.ritual?.animalOrShareOption,
-                      preferredIndianState: p.ritual?.preferredIndianState ?? p.cause.targetIndianState,
-                      specialInstructions: p.ritual?.specialInstructions,
-                      status: 'QUEUED',
-                    },
+                fulfillment: {
+                  create: {
+                    beneficiaryNamesForDua: p.ritual?.beneficiaryNamesForDua ?? [],
+                    animalOrShareOption: p.ritual?.animalOrShareOption,
+                    preferredIndianState:
+                      p.ritual?.preferredIndianState ?? p.cause.targetIndianState,
+                    specialInstructions: p.ritual?.specialInstructions,
+                    status: 'QUEUED',
                   },
-                }
+                },
+              }
               : {}),
           })),
         },
         complianceRecord: {
           create: {
-            isForeignContribution: input.donor.nationality !== 'IN',
-            donorNationality: input.donor.nationality,
-            donorCountry: input.donor.country,
+            isForeignContribution: normalizedNationality !== 'IN',
+            donorNationality: normalizedNationality,
+            donorCountry: normalizedCountry,
             donorAddress: input.donor.address,
             donorPan: input.donor.pan,
             fcraPurposeCodes: [...new Set(preparedItems.map((p) => p.cause.fcraPurposeCode))],
             targetIndianStates: [...new Set(preparedItems.map((p) => p.cause.targetIndianState))],
             exceeds50kInrThreshold: inrEquivalentMinor >= 5_000_000,
-            is80gEligible: input.donor.nationality === 'IN' && preparedItems.every((p) => p.cause.is80gEligible),
+            is80gEligible:
+              normalizedNationality === 'IN' &&
+              preparedItems.every((p) => p.cause.is80gEligible),
           },
         },
       },
       include: { lineItems: { include: { fulfillment: true } } },
     });
 
-    await abandonedCheckoutQueue.add('remind-pending', { orderId: order.id }, { delay: 60 * 60 * 1000, removeOnComplete: true }).catch(() => {});
+    await abandonedCheckoutQueue
+      .add('remind-pending', { orderId: order.id }, { delay: 60 * 60 * 1000, removeOnComplete: true })
+      .catch(() => { });
 
     return res.status(201).json({
       success: true,
       data: {
+        order,
         orderId: order.id,
         publicRef: order.publicRef,
         gateway,
@@ -212,6 +332,7 @@ donationRouter.post('/intent', validateBody(createIntentSchema), async (req, res
         currency: order.currency,
         totalMinor: order.totalMinor,
         metaEventId: order.metaEventId,
+        reused: false,
       },
     });
   } catch (e) {
@@ -222,7 +343,15 @@ donationRouter.post('/intent', validateBody(createIntentSchema), async (req, res
 donationRouter.get('/track', async (req, res, next) => {
   try {
     const ref = String(req.query.ref || '').trim();
-    if (!ref) return res.status(400).json({ success: false, error: { code: 'MISSING_REF', message: 'Query parameter ref is required' } });
+    if (!ref) {
+      throw new AppError(
+        400,
+        'Query parameter ref is required',
+        'MISSING_REF',
+        undefined,
+        'donation.track'
+      );
+    }
 
     const order = await prisma.donationOrder.findUnique({
       where: { publicRef: ref },
@@ -253,7 +382,17 @@ donationRouter.get('/track', async (req, res, next) => {
         },
       },
     });
-    if (!order) return res.status(404).json({ success: false, error: { code: 'ORDER_NOT_FOUND', message: 'Donation reference not found' } });
+
+    if (!order) {
+      throw new AppError(
+        404,
+        'Donation reference not found',
+        'ORDER_NOT_FOUND',
+        { ref },
+        'donation.track'
+      );
+    }
+
     return res.json({ success: true, data: order });
   } catch (e) {
     next(e);
