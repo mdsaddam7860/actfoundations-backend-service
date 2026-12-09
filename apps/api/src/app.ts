@@ -102,6 +102,7 @@ app.use(
     max: 120,
     standardHeaders: true,
     legacyHeaders: false,
+    passOnStoreError: true,
     store: new RedisStore({
       sendCommand: (...args: string[]) => redis.call(...(args as [string, ...string[]])) as any,
     }),
