@@ -1,5 +1,5 @@
 import { Queue, Worker } from 'bullmq';
-import { redis } from '../config/redis';
+import { bullRedis } from '../config/redis';
 import { prisma } from '../config/prisma';
 import { env } from '../config/env';
 import { generateDonationReceiptPdf } from '../services/pdf-receipt.service';
@@ -15,9 +15,9 @@ import {
 } from '../services/whatsapp.service';
 import { sendMetaCapiEvent } from '../services/meta-capi.service';
 
-export const postPaymentQueue = new Queue('post-payment', { connection: redis as any });
-export const proofDispatchQueue = new Queue('proof-dispatch', { connection: redis as any });
-export const abandonedCheckoutQueue = new Queue('abandoned-checkout', { connection: redis as any });
+export const postPaymentQueue = new Queue('post-payment', { connection: bullRedis as any });
+export const proofDispatchQueue = new Queue('proof-dispatch', { connection: bullRedis as any });
+export const abandonedCheckoutQueue = new Queue('abandoned-checkout', { connection: bullRedis as any });
 
 export function startWorkers() {
   new Worker(
@@ -55,7 +55,7 @@ export function startWorkers() {
         sourceUrl: `${env.PUBLIC_WEB_URL}/track?ref=${order.publicRef}`,
       });
     },
-    { connection: redis as any }
+    { connection: bullRedis as any }
   );
 
   new Worker(
@@ -96,7 +96,7 @@ export function startWorkers() {
         data: { status: 'PROOF_SENT', proofSentAt: new Date(), whatsappDispatchStatus: 'SENT', emailDispatchStatus: 'SENT' },
       });
     },
-    { connection: redis as any }
+    { connection: bullRedis as any }
   );
 
   new Worker(
@@ -122,6 +122,6 @@ export function startWorkers() {
         resumeUrl,
       });
     },
-    { connection: redis as any }
+    { connection: bullRedis as any }
   );
 }

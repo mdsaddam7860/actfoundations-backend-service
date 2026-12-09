@@ -21,9 +21,16 @@ export const redis = new Redis(env.REDIS_URL, {
   enableOfflineQueue: false,
 });
 
+// Rate limiter client: queues commands until connected, since RedisStore loads its Lua scripts at import time.
+export const rateLimitRedis = new Redis(env.REDIS_URL, {
+  ...baseOptions,
+  maxRetriesPerRequest: 1,
+});
+
 for (const [label, client] of [
   ['api', redis],
   ['bullmq', bullRedis],
+  ['ratelimit', rateLimitRedis],
 ] as const) {
   client.on('connect', () => console.log(`[Redis:${label}] Connected`));
   client.on('error', (err) => console.error(`[Redis:${label}]`, err.message));
