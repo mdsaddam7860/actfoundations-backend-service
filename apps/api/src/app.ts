@@ -7,7 +7,7 @@ import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { ExpressAdapter } from '@bull-board/express';
 import { Role } from '@prisma/client';
-import { redis } from './config/redis';
+import { rateLimitRedis } from './config/redis';
 import { env } from './config/env';
 import { webhookRouter } from './modules/webhooks/webhook.routes';
 import { authRouter } from './modules/auth/auth.routes';
@@ -103,7 +103,7 @@ app.use(
     legacyHeaders: false,
     passOnStoreError: true,
     store: new RedisStore({
-      sendCommand: (...args: string[]) => redis.call(...(args as [string, ...string[]])) as any,
+      sendCommand: (...args: string[]) => rateLimitRedis.call(...(args as [string, ...string[]])) as any,
     }),
   })
 );
