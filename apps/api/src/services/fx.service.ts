@@ -53,7 +53,7 @@ export async function getAllFxRates(): Promise<Record<Currency, number>> {
           SAR: json.rates.SAR ? Number((1 / json.rates.SAR).toFixed(4)) : FALLBACK_RATES_TO_INR.SAR,
           MYR: json.rates.MYR ? Number((1 / json.rates.MYR).toFixed(4)) : FALLBACK_RATES_TO_INR.MYR,
         };
-        await safeRedisSet(CACHE_KEY, JSON.stringify(computed), 'EX', CACHE_TTL_SEC);
+        await safeRedisSet(CACHE_KEY, JSON.stringify(computed), CACHE_TTL_SEC);
         return computed;
       }
     }
@@ -61,7 +61,7 @@ export async function getAllFxRates(): Promise<Record<Currency, number>> {
     console.warn('[FX Sync] Live fetch failed, using fallback rates:', (err as Error).message);
   }
 
-  await safeRedisSet(CACHE_KEY, JSON.stringify(FALLBACK_RATES_TO_INR), 'EX', 1800);
+  await safeRedisSet(CACHE_KEY, JSON.stringify(FALLBACK_RATES_TO_INR), 1800);
   return FALLBACK_RATES_TO_INR;
 }
 
