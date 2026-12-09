@@ -36,13 +36,13 @@ const allowedOrigins = env.CORS_ALLOWED_ORIGINS
 
 const corsOptions: cors.CorsOptions = {
   origin(origin, callback) {
-    // Allow non-browser requests (curl, webhooks, server-to-server)
     if (!origin) return callback(null, true);
     const normalized = origin.replace(/\/+$/, '');
     if (allowedOrigins.includes(normalized)) {
       return callback(null, true);
     }
-    return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+    console.warn(`[CORS] Blocked origin: ${origin} (allowed: ${allowedOrigins.join(', ')})`);
+    return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
