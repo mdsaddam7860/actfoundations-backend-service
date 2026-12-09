@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import { z } from 'zod';
-import { Currency, FulfillmentStatus, FundTag, Role } from '@prisma/client';
+import { Currency, FulfillmentStatus, Role } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { env } from '../../config/env';
 import { requireAuth, requireRoles } from '../../middleware/auth';
@@ -103,7 +103,7 @@ const manualDonationSchema = z.object({
   donorPan: z.string().optional(),
   currency: z.nativeEnum(Currency),
   causeId: z.string(),
-  fundTag: z.nativeEnum(FundTag),
+  fundTag: z.string().trim().min(1),
   amountMinor: z.number().int().positive(),
   wireReference: z.string().min(3),
   kycNotes: z.string().optional(),
@@ -116,6 +116,7 @@ adminRouter.post(
   async (req, res, next) => {
     try {
       const d = req.body as z.infer<typeof manualDonationSchema>;
+      const tagConfig = await assertActiveFundTag(d.fundTag, 'admin.manual-donation');
       const fx = await getFxRateToInr(d.currency);
       const inrMinor = Math.round(d.amountMinor * fx);
       const publicRef = `ACT-MAN-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -138,7 +139,15 @@ adminRouter.post(
           paidAt: new Date(),
           metaEventId: `man_${crypto.randomUUID()}`,
           lineItems: {
-            create: [{ causeId: d.causeId, fundTag: d.fundTag, quantity: 1, unitAmountMinor: d.amountMinor, totalAmountMinor: d.amountMinor }],
+            create: [
+              {
+                causeId: d.causeId,
+                fundTag: tagConfig.code,
+                quantity: 1,
+                unitAmountMinor: d.amountMinor,
+                totalAmountMinor: d.amountMinor,
+              },
+            ],
           },
           complianceRecord: {
             create: {
