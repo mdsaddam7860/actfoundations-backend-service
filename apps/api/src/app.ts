@@ -94,7 +94,6 @@ app.get('/health', async (_req, res) => {
 
 app.use('/api/v1/webhooks', express.raw({ type: 'application/json' }), webhookRouter);
 app.use(express.json({ limit: '2mb' }));
-
 app.use(
   '/api/v1',
   rateLimit({

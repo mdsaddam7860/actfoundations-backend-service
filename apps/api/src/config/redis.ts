@@ -1,18 +1,20 @@
 import Redis from 'ioredis';
 import { env } from './env';
 
+const parsed = new URL(env.REDIS_URL);
+console.log(`[Redis] Connecting to ${parsed.protocol}//${parsed.hostname}:${parsed.port || 6379}`);
+
 const baseOptions = {
-  family: 0, // Required for Railway private networking (*.railway.internal IPv6)
+  family: 0, // Supports Railway IPv6 (*.railway.internal) and IPv4
   connectTimeout: 5000,
+  ...(env.REDIS_URL.startsWith('rediss://') ? { tls: {} } : {}),
 };
 
-// Use for BullMQ workers & queues (BullMQ requires maxRetriesPerRequest: null)
 export const bullRedis = new Redis(env.REDIS_URL, {
   ...baseOptions,
   maxRetriesPerRequest: null,
 });
 
-// Use for Express rate-limiter, FX cache, and API routes (fail fast instead of hanging 37s)
 export const redis = new Redis(env.REDIS_URL, {
   ...baseOptions,
   maxRetriesPerRequest: 1,
@@ -23,7 +25,6 @@ for (const [label, client] of [
   ['api', redis],
   ['bullmq', bullRedis],
 ] as const) {
-  client.on('error', (err) => {
-    console.error(`[Redis:${label}]`, err.message);
-  });
+  client.on('connect', () => console.log(`[Redis:${label}] Connected`));
+  client.on('error', (err) => console.error(`[Redis:${label}]`, err.message));
 }

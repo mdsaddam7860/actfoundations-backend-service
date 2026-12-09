@@ -15,8 +15,26 @@ const FALLBACK_RATES_TO_INR: Record<Currency, number> = {
 const CACHE_KEY = 'fx:all_to_inr:v1';
 const CACHE_TTL_SEC = 6 * 60 * 60; // 6 hours
 
+async function safeRedisGet(key: string): Promise<string | null> {
+  if (redis.status !== 'ready') return null;
+  try {
+    return await redis.get(key);
+  } catch {
+    return null;
+  }
+}
+
+async function safeRedisSet(key: string, value: string, ttlSeconds: number): Promise<void> {
+  if (redis.status !== 'ready') return;
+  try {
+    await redis.set(key, value, 'EX', ttlSeconds);
+  } catch {
+    // Non-fatal cache write failure
+  }
+}
+
 export async function getAllFxRates(): Promise<Record<Currency, number>> {
-  const cached = await redis.get(CACHE_KEY);
+  const cached = await safeRedisGet(CACHE_KEY);
   if (cached) {
     return JSON.parse(cached) as Record<Currency, number>;
   }
@@ -35,7 +53,7 @@ export async function getAllFxRates(): Promise<Record<Currency, number>> {
           SAR: json.rates.SAR ? Number((1 / json.rates.SAR).toFixed(4)) : FALLBACK_RATES_TO_INR.SAR,
           MYR: json.rates.MYR ? Number((1 / json.rates.MYR).toFixed(4)) : FALLBACK_RATES_TO_INR.MYR,
         };
-        await redis.set(CACHE_KEY, JSON.stringify(computed), 'EX', CACHE_TTL_SEC);
+        await safeRedisSet(CACHE_KEY, JSON.stringify(computed), 'EX', CACHE_TTL_SEC);
         return computed;
       }
     }
@@ -43,7 +61,7 @@ export async function getAllFxRates(): Promise<Record<Currency, number>> {
     console.warn('[FX Sync] Live fetch failed, using fallback rates:', (err as Error).message);
   }
 
-  await redis.set(CACHE_KEY, JSON.stringify(FALLBACK_RATES_TO_INR), 'EX', 1800);
+  await safeRedisSet(CACHE_KEY, JSON.stringify(FALLBACK_RATES_TO_INR), 'EX', 1800);
   return FALLBACK_RATES_TO_INR;
 }
 
