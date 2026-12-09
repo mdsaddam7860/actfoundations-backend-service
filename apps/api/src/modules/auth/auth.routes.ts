@@ -1,4 +1,3 @@
-import { Router } from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -12,6 +11,19 @@ import { requireAuth } from '../../middleware/auth';
 import { sendDonorOtpEmail } from '../../services/email.service';
 import { sendWhatsAppOtp } from '../../services/whatsapp.service';
 import { logAudit } from '../../services/audit.service';
+import { Router, Request, Response, NextFunction } from 'express';
+import { AppError } from '../../middleware/errorHandler';
+import { sendEmail } from '../../services/email.service';
+import { Role } from '@prisma/client';
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().transform((v) => v.toLowerCase()),
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().trim().email().transform((v) => v.toLowerCase()),
+  token: z.string().trim().min(6).max(128),
+  newPassword: z.string().min(8).max(128),
+});
 
 export const authRouter = Router();
 
@@ -168,7 +180,7 @@ authRouter.post('/donor/otp/request', validateBody(donorOtpRequestSchema), async
     const magicLink = `${env.PUBLIC_WEB_URL}/portal?email=${encodeURIComponent(email)}&code=${otp}`;
     await sendDonorOtpEmail({ to: email, otp, magicLink });
     if (req.body.phone) {
-      await sendWhatsAppOtp({ phone: req.body.phone, otp }).catch(() => {});
+      await sendWhatsAppOtp({ phone: req.body.phone, otp }).catch(() => { });
     }
 
     return res.json({ success: true, data: { message: 'OTP and magic link sent', expiresInSeconds: 600 } });
@@ -198,5 +210,124 @@ authRouter.post('/donor/otp/verify', validateBody(donorOtpVerifySchema), async (
     });
   } catch (e) {
     next(e);
+  }
+});
+
+
+// POST /api/v1/auth/staff/forgot-password
+authRouter.post('/staff/forgot-password', async (req, res, next) => {
+  try {
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, 'Valid email is required', 'VALIDATION_ERROR', parsed.error.flatten(), 'auth.forgotPassword');
+    }
+
+
+    const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
+
+    if (!user || !user.isActive || user.role === Role.DONOR) {
+      res.json({
+        success: true,
+        data: { message: 'If an active staff account exists for this email, a password reset link has been sent.' },
+      });
+      return;
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const codeHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+    await prisma.otpToken.updateMany({
+      where: { userId: user.id, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+
+    await prisma.otpToken.create({
+      data: { userId: user.id, codeHash, expiresAt },
+    });
+
+    const adminUrl = (process.env.ADMIN_WEB_URL || 'http://localhost:3001').replace(/\/+$/, '');
+    const resetLink = `${adminUrl}/reset-password?email=${encodeURIComponent(user.email)}&token=${rawToken}`;
+
+    try {
+      await sendEmail({
+        to: user.email,
+        subject: 'Act Foundations Admin — Password Reset Request',
+        html: `<p>Hello ${user.firstName},</p><p>Click the link below to reset your password (expires in 15 minutes):</p><p><a href="${resetLink}">${resetLink}</a></p>`,
+      });
+    } catch (mailErr) {
+      console.warn('[Forgot Password] Email dispatch failed. Dev reset link:', resetLink, mailErr);
+    }
+
+    res.json({
+      success: true,
+      data: { message: 'If an active staff account exists for this email, a password reset link has been sent.' },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/staff/reset-password
+authRouter.post('/staff/reset-password', async (req, res, next) => {
+  try {
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, 'Invalid reset password payload', 'VALIDATION_ERROR', parsed.error.flatten(), 'auth.resetPassword');
+    }
+
+    const { email, token, newPassword } = parsed.data;
+    const user = await prisma.user.findUnique({ where: { email } });
+
+    if (!user || !user.isActive || user.role === Role.DONOR) {
+      throw new AppError(400, 'Invalid or expired reset token', 'INVALID_RESET_TOKEN', undefined, 'auth.resetPassword');
+    }
+
+    const codeHash = crypto.createHash('sha256').update(token).digest('hex');
+    const otp = await prisma.otpToken.findFirst({
+      where: {
+        userId: user.id,
+        codeHash,
+        usedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+    });
+
+    if (!otp) {
+      throw new AppError(400, 'Invalid or expired reset token', 'INVALID_RESET_TOKEN', undefined, 'auth.resetPassword');
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      });
+      await tx.otpToken.update({
+        where: { id: otp.id },
+        data: { usedAt: new Date() },
+      });
+      await tx.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: 'STAFF_PASSWORD_RESET',
+          entityType: 'User',
+          entityId: user.id,
+          ipAddress: req.ip,
+        },
+      });
+    });
+
+    res.json({
+      success: true,
+      data: { message: 'Password updated successfully. Please sign in with your new password.' },
+    });
+  } catch (err) {
+    next(err);
   }
 });

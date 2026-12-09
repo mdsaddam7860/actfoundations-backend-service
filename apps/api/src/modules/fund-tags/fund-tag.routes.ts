@@ -1,57 +1,57 @@
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
+import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
-import { prisma } from '../../config/prisma';
-import { env } from '../../config/env';
-import { AppError } from '../../middleware/errorHandler';
 import { requireAuth, requireRoles } from '../../middleware/auth';
+import { revalidateStorefrontTags } from './fund-tag.service';
 
+const prisma = new PrismaClient();
 
-export const publicFundTagRouter = Router();
+export const fundTagRouter = Router();
 export const adminFundTagRouter = Router();
 
-async function revalidateStorefrontFundTags() {
-    const baseUrl = env.PUBLIC_WEB_URL?.replace(/\/$/, '');
-    const secret = process.env.REVALIDATE_SECRET;
-    if (!baseUrl || !secret) return;
-
-    try {
-        await fetch(`${baseUrl}/api/revalidate`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'x-revalidate-secret': secret,
-            },
-            body: JSON.stringify({ tags: ['fund-tags'] }),
-        });
-    } catch (err) {
-        console.warn('[ISR Revalidate] Failed to notify storefront for fund-tags:', err);
-    }
-}
-
 const createFundTagSchema = z.object({
-    code: z.string().trim().regex(/^[A-Z0-9_]+$/, 'Code must match ^[A-Z0-9_]+$'),
-    slug: z.string().trim().regex(/^[a-z0-9-]+$/, 'Slug must match ^[a-z0-9-]+$'),
-    label: z.string().trim().min(1).max(60),
-    description: z.string().trim().max(300).optional().nullable(),
-    showInNav: z.boolean().default(false),
-    navHref: z.string().trim().optional().nullable(),
-    sortOrder: z.number().int().default(0),
-    isZakatRingFenced: z.boolean().default(false),
-    requiresRitualProof: z.boolean().default(false),
-    defaultFcraPurposeCode: z.string().trim().optional().nullable(),
-    badgeColor: z.string().trim().default('#14532D'),
-    isSystemLocked: z.boolean().default(false),
-    isActive: z.boolean().default(true),
+    code: z
+        .string()
+        .trim()
+        .min(2)
+        .max(50)
+        .regex(/^[A-Z0-9_]+$/, 'Code must be uppercase letters, numbers, and underscores'),
+    slug: z
+        .string()
+        .trim()
+        .min(2)
+        .max(80)
+        .regex(/^[a-z0-9-]+$/, 'Slug must be lowercase letters, numbers, and hyphens'),
+    label: z.string().trim().min(1).max(100),
+    description: z.string().trim().max(500).nullable().optional(),
+    showInNav: z.boolean().optional().default(false),
+    navHref: z.string().trim().max(255).nullable().optional(),
+    sortOrder: z.number().int().optional().default(0),
+    isZakatRingFenced: z.boolean().optional().default(false),
+    requiresRitualProof: z.boolean().optional().default(false),
+    defaultFcraPurposeCode: z.string().trim().max(64).nullable().optional(),
+    badgeColor: z.string().trim().max(20).optional().default('#14532D'),
+    isActive: z.boolean().optional().default(true),
 });
 
 const updateFundTagSchema = z.object({
-    code: z.string().trim().regex(/^[A-Z0-9_]+$/).optional(),
-    slug: z.string().trim().regex(/^[a-z0-9-]+$/).optional(),
+    code: z
+        .string()
+        .trim()
+        .transform((v) => v.toUpperCase())
+        .pipe(z.string().regex(/^[A-Z0-9_]+$/, 'Code must match ^[A-Z0-9_]+$'))
+        .optional(),
+    slug: z
+        .string()
+        .trim()
+        .transform((v) => v.toLowerCase())
+        .pipe(z.string().regex(/^[a-z0-9-]+$/, 'Slug must match ^[a-z0-9-]+$'))
+        .optional(),
     label: z.string().trim().min(1).max(60).optional(),
     description: z.string().trim().max(300).optional().nullable(),
     showInNav: z.boolean().optional(),
     navHref: z.string().trim().optional().nullable(),
-    sortOrder: z.number().int().optional(),
+    sortOrder: z.coerce.number().int().optional(),
     isZakatRingFenced: z.boolean().optional(),
     requiresRitualProof: z.boolean().optional(),
     defaultFcraPurposeCode: z.string().trim().optional().nullable(),
@@ -59,8 +59,8 @@ const updateFundTagSchema = z.object({
     isActive: z.boolean().optional(),
 });
 
-// GET /api/v1/fund-tags
-publicFundTagRouter.get('/', async (req, res, next) => {
+// Public: GET /api/v1/fund-tags
+fundTagRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const navOnly = req.query.navOnly === 'true';
         const includeInactive = req.query.includeInactive === 'true';
@@ -75,132 +75,219 @@ publicFundTagRouter.get('/', async (req, res, next) => {
             orderBy: [{ sortOrder: 'asc' }, { label: 'asc' }],
         });
 
-        return res.json({ success: true, data: { fundTags: tags } });
+        return res.json({
+            success: true,
+            data: { fundTags: tags },
+        });
     } catch (err) {
-        next(err);
+        return next(err);
     }
 });
 
-// POST /api/v1/admin/fund-tags
-adminFundTagRouter.post(
-    '/',
-    requireAuth,
-    requireRoles('SUPER_ADMIN', 'CAMPAIGN_MANAGER'),
-    async (req, res, next) => {
-        try {
-            const parsed = createFundTagSchema.safeParse(req.body);
-            if (!parsed.success) {
-                throw new AppError(400, 'Invalid fund tag payload', 'VALIDATION_ERROR', parsed.error.flatten(), 'fund-tag.create');
-            }
 
-            const existing = await prisma.fundTagConfig.findFirst({
-                where: { OR: [{ code: parsed.data.code }, { slug: parsed.data.slug }] },
+
+// Admin: POST /api/v1/admin/fund-tags
+adminFundTagRouter.post('/', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const parsed = createFundTagSchema.safeParse(req.body);
+        if (!parsed.success) {
+            return res.status(400).json({
+                error: 'Validation failed',
+                details: parsed.error.flatten(),
             });
-            if (existing) {
-                throw new AppError(409, 'A fund tag with this code or slug already exists', 'FUND_TAG_CONFLICT', undefined, 'fund-tag.create');
-            }
-
-            const created = await prisma.fundTagConfig.create({ data: parsed.data });
-            await revalidateStorefrontFundTags();
-            return res.status(201).json({ success: true, data: created });
-        } catch (err) {
-            next(err);
         }
-    }
-);
 
-// PATCH /api/v1/admin/fund-tags/:id
+        const data = parsed.data;
+        const existing = await prisma.fundTagConfig.findFirst({
+            where: {
+                OR: [{ code: data.code }, { slug: data.slug }],
+            },
+        });
+
+        if (existing) {
+            return res.status(409).json({
+                error: 'A fund tag with this code or slug already exists',
+            });
+        }
+
+        const created = await prisma.fundTagConfig.create({
+            data: {
+                code: data.code,
+                slug: data.slug,
+                label: data.label,
+                description: data.description ?? null,
+                showInNav: data.showInNav,
+                navHref: data.navHref ?? null,
+                sortOrder: data.sortOrder,
+                isZakatRingFenced: data.isZakatRingFenced,
+                requiresRitualProof: data.requiresRitualProof,
+                defaultFcraPurposeCode: data.defaultFcraPurposeCode ?? null,
+                badgeColor: data.badgeColor,
+                isSystemLocked: false,
+                isActive: data.isActive,
+            },
+        });
+
+        return res.status(201).json(created);
+    } catch (err) {
+        return next(err);
+    }
+});
+
+
+
+// Admin: PATCH /api/v1/admin/fund-tags/:id
 adminFundTagRouter.patch(
     '/:id',
     requireAuth,
     requireRoles('SUPER_ADMIN', 'CAMPAIGN_MANAGER'),
-    async (req, res, next) => {
+    async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const id = String(req.params.id);
-            const existing = await prisma.fundTagConfig.findUnique({ where: { id } });
+            const rawId = req.params.id;
+            const id = Array.isArray(rawId) ? rawId[0] : rawId;
+            if (!id) {
+                return res.status(400).json({
+                    success: false,
+                    error: { code: 'INVALID_ID', message: 'Invalid fund tag ID' },
+                });
+            }
+
+            const bodyCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : undefined;
+            const bodySlug = typeof req.body?.slug === 'string' ? req.body.slug.trim().toLowerCase() : undefined;
+
+            const existing =
+                (await prisma.fundTagConfig.findUnique({ where: { id } })) ??
+                (await prisma.fundTagConfig.findUnique({ where: { code: id.toUpperCase() } })) ??
+                (bodyCode ? await prisma.fundTagConfig.findUnique({ where: { code: bodyCode } }) : null) ??
+                (bodySlug ? await prisma.fundTagConfig.findUnique({ where: { slug: bodySlug } }) : null);
+
             if (!existing) {
-                throw new AppError(404, `Fund tag not found: ${id}`, 'FUND_TAG_NOT_FOUND', undefined, 'fund-tag.update');
+                return res.status(404).json({
+                    success: false,
+                    error: { code: 'FUND_TAG_NOT_FOUND', message: 'Fund tag not found' },
+                });
             }
 
             const parsed = updateFundTagSchema.safeParse(req.body);
             if (!parsed.success) {
-                throw new AppError(400, 'Invalid fund tag update payload', 'VALIDATION_ERROR', parsed.error.flatten(), 'fund-tag.update');
-            }
-
-            if (existing.isSystemLocked && parsed.data.code && parsed.data.code !== existing.code) {
-                throw new AppError(
-                    400,
-                    `Cannot modify code of system-locked fund tag "${existing.code}"`,
-                    'FUND_TAG_LOCKED',
-                    { id, code: existing.code },
-                    'fund-tag.update'
-                );
-            }
-
-            const updated = await prisma.fundTagConfig.update({
-                where: { id },
-                data: parsed.data,
-            });
-
-            await revalidateStorefrontFundTags();
-            return res.json({ success: true, data: updated });
-        } catch (err) {
-            next(err);
-        }
-    }
-);
-
-// DELETE /api/v1/admin/fund-tags/:id
-adminFundTagRouter.delete(
-    '/:id',
-    requireAuth,
-    requireRoles('SUPER_ADMIN'),
-    async (req, res, next) => {
-        try {
-            const id = String(req.params.id);
-            const tag = await prisma.fundTagConfig.findUnique({ where: { id } });
-            if (!tag) {
-                throw new AppError(404, `Fund tag not found: ${id}`, 'FUND_TAG_NOT_FOUND', undefined, 'fund-tag.delete');
-            }
-
-            if (tag.isSystemLocked) {
-                throw new AppError(
-                    400,
-                    `System-locked fund tag "${tag.code}" cannot be deleted`,
-                    'FUND_TAG_LOCKED',
-                    { id, code: tag.code },
-                    'fund-tag.delete'
-                );
-            }
-
-            const [causeCount, lineItemCount] = await Promise.all([
-                prisma.cause.count({ where: { fundTag: tag.code } }),
-                prisma.donationLineItem.count({ where: { fundTag: tag.code } }),
-            ]);
-
-            if (causeCount > 0 || lineItemCount > 0) {
-                const disabled = await prisma.fundTagConfig.update({
-                    where: { id },
-                    data: { isActive: false, showInNav: false },
-                });
-                await revalidateStorefrontFundTags();
-                return res.json({
-                    success: true,
-                    data: {
-                        id,
-                        deleted: false,
-                        softDisabled: true,
-                        references: { causes: causeCount, lineItems: lineItemCount },
-                        tag: disabled,
+                return res.status(400).json({
+                    success: false,
+                    error: {
+                        code: 'VALIDATION_ERROR',
+                        message: 'Validation failed',
+                        details: parsed.error.flatten(),
                     },
                 });
             }
 
-            await prisma.fundTagConfig.delete({ where: { id } });
-            await revalidateStorefrontFundTags();
-            return res.json({ success: true, data: { id, deleted: true, softDisabled: false } });
+            const data = parsed.data;
+
+            if (existing.isSystemLocked && data.code && data.code !== existing.code) {
+                return res.status(400).json({
+                    success: false,
+                    error: {
+                        code: 'FUND_TAG_LOCKED',
+                        message: `Cannot change code of system-locked tag ${existing.code}`,
+                    },
+                });
+            }
+
+            if ((data.code && data.code !== existing.code) || (data.slug && data.slug !== existing.slug)) {
+                const conflict = await prisma.fundTagConfig.findFirst({
+                    where: {
+                        id: { not: existing.id },
+                        OR: [
+                            ...(data.code ? [{ code: data.code }] : []),
+                            ...(data.slug ? [{ slug: data.slug }] : []),
+                        ],
+                    },
+                });
+                if (conflict) {
+                    return res.status(409).json({
+                        success: false,
+                        error: {
+                            code: 'FUND_TAG_CONFLICT',
+                            message: 'Another fund tag already uses this code or slug',
+                        },
+                    });
+                }
+            }
+
+            const updated = await prisma.fundTagConfig.update({
+                where: { id: existing.id },
+                data: {
+                    ...(data.code !== undefined ? { code: data.code } : {}),
+                    ...(data.slug !== undefined ? { slug: data.slug } : {}),
+                    ...(data.label !== undefined ? { label: data.label } : {}),
+                    ...(data.description !== undefined ? { description: data.description || null } : {}),
+                    ...(data.showInNav !== undefined ? { showInNav: data.showInNav } : {}),
+                    ...(data.navHref !== undefined ? { navHref: data.navHref || null } : {}),
+                    ...(data.sortOrder !== undefined ? { sortOrder: data.sortOrder } : {}),
+                    ...(data.isZakatRingFenced !== undefined ? { isZakatRingFenced: data.isZakatRingFenced } : {}),
+                    ...(data.requiresRitualProof !== undefined ? { requiresRitualProof: data.requiresRitualProof } : {}),
+                    ...(data.defaultFcraPurposeCode !== undefined
+                        ? { defaultFcraPurposeCode: data.defaultFcraPurposeCode || null }
+                        : {}),
+                    ...(data.badgeColor !== undefined ? { badgeColor: data.badgeColor } : {}),
+                    ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+                },
+            });
+
+            await revalidateStorefrontTags(['fund-tags']);
+
+            return res.json({ success: true, data: updated });
         } catch (err) {
-            next(err);
+            return next(err);
         }
     }
 );
+
+// Admin: DELETE /api/v1/admin/fund-tags/:id
+adminFundTagRouter.delete('/:id', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const rawId = req.params.id;
+        const id = Array.isArray(rawId) ? rawId[0] : rawId;
+        if (!id) {
+            return res.status(400).json({ error: 'Invalid fund tag ID' });
+        }
+
+        const existing =
+            (await prisma.fundTagConfig.findUnique({ where: { id } })) ??
+            (await prisma.fundTagConfig.findUnique({ where: { code: id.toUpperCase() } }));
+        if (!existing) {
+            return res.status(404).json({ error: 'Fund tag not found' });
+        }
+
+        if (existing.isSystemLocked) {
+            return res.status(400).json({
+                error: `Fund tag "${existing.code}" is system-locked and cannot be deleted`,
+            });
+        }
+
+        const [causeCount, lineItemCount] = await Promise.all([
+            prisma.cause.count({ where: { fundTag: existing.code } }),
+            prisma.donationLineItem.count({ where: { fundTag: existing.code } }),
+        ]);
+
+        if (causeCount > 0 || lineItemCount > 0) {
+            const disabled = await prisma.fundTagConfig.update({
+                where: { id },
+                data: {
+                    isActive: false,
+                    showInNav: false,
+                },
+            });
+            return res.json({
+                deleted: false,
+                softDisabled: true,
+                fundTag: disabled,
+                message: `Tag is referenced by ${causeCount} cause(s) and ${lineItemCount} donation item(s); deactivated instead of hard-deleting.`,
+            });
+        }
+
+        await prisma.fundTagConfig.delete({ where: { id } });
+        return res.json({ deleted: true, id });
+    } catch (err) {
+        return next(err);
+    }
+});

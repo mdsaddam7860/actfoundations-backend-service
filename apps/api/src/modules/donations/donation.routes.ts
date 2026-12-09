@@ -78,27 +78,6 @@ donationRouter.post('/intent', validateBody(createIntentSchema), async (req, res
       );
     }
 
-    const existing = await prisma.donationOrder.findUnique({
-      where: { idempotencyKey },
-      include: { lineItems: true },
-    });
-    if (existing) {
-      return res.status(200).json({
-        success: true,
-        data: {
-          order: existing,
-          orderId: existing.id,
-          publicRef: existing.publicRef,
-          gateway: existing.gateway,
-          gatewayOrderId: existing.gatewayOrderId,
-          currency: existing.currency,
-          totalMinor: existing.totalMinor,
-          metaEventId: existing.metaEventId,
-          reused: true,
-        },
-      });
-    }
-
     const input = req.body as z.infer<typeof createIntentSchema>;
     const causeIds = [...new Set(input.items.map((i) => i.causeId))];
     const causes = await prisma.cause.findMany({
@@ -109,6 +88,49 @@ donationRouter.post('/intent', validateBody(createIntentSchema), async (req, res
 
     const nowUtc = new Date();
     let totalMinor = 0;
+
+    // 1. Handle existing order for the same idempotencyKey
+    const existing = await prisma.donationOrder.findFirst({
+      where: {
+        OR: [
+          { idempotencyKey: input.idempotencyKey },
+          { metaEventId: input.attribution.metaEventId },
+        ],
+      },
+      include: { lineItems: { include: { fulfillment: true } }, complianceRecord: true },
+    });
+    if (existing) {
+      if (existing.paymentStatus === 'PAID') {
+        throw new AppError(
+          409,
+          'This donation has already been paid. Start a new checkout to donate again.',
+          'ORDER_ALREADY_PAID',
+          { publicRef: existing.publicRef },
+          'donation.intent.idempotency'
+        );
+      }
+
+      // Previous attempt is PENDING or FAILED -> delete unpaid records and recreate cleanly
+      await prisma.$transaction(async (tx) => {
+        const lineItemIds = existing.lineItems.map((li) => li.id);
+        if (lineItemIds.length > 0) {
+          await tx.ritualFulfillment.deleteMany({
+            where: { lineItemId: { in: lineItemIds } },
+          });
+          await tx.donationLineItem.deleteMany({
+            where: { orderId: existing.id },
+          });
+        }
+        await tx.complianceRecord.deleteMany({
+          where: { orderId: existing.id },
+        });
+        await tx.donationOrder.delete({
+          where: { id: existing.id },
+        });
+      });
+    }
+
+
 
     const preparedItems: Array<{
       cause: (typeof causes)[number];

@@ -14,5 +14,8 @@
     "prisma:generate": "npm run prisma:generate --workspace=apps/api",
     "prisma:migrate": "npm run prisma:migrate --workspace=apps/api",
     "prisma:seed": "npm run prisma:seed --workspace=apps/api"
+  },
+  "dependencies": {
+    "helmet": "^9.0.0"
   }
 }

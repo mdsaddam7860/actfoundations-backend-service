@@ -323,18 +323,18 @@ model AuditLog {
 
 model FundTagConfig {
   id                     String   @id @default(cuid())
-  code                   String   @unique // e.g., "ZAKAT", "FIDYAH", "ORPHAN_KAFALAH"
-  slug                   String   @unique // e.g., "zakat", "fidyah"
-  label                  String   // Display name in navbar & badges
+  code                   String   @unique
+  slug                   String   @unique
+  label                  String
   description            String?
   showInNav              Boolean  @default(false)
-  navHref                String?  // Optional override (e.g., "/zakat-in-india")
+  navHref                String?
   sortOrder              Int      @default(0)
-  isZakatRingFenced      Boolean  @default(false) // 100% policy, 0% admin fee
-  requiresRitualProof    Boolean  @default(false) // Enables Dua names & proof queue
-  defaultFcraPurposeCode String?  // e.g., "FCRA-REL-01"
+  isZakatRingFenced      Boolean  @default(false)
+  requiresRitualProof    Boolean  @default(false)
+  defaultFcraPurposeCode String?
   badgeColor             String   @default("#14532D")
-  isSystemLocked         Boolean  @default(false) // Blocks deletion of core ZAKAT/QURBANI
+  isSystemLocked         Boolean  @default(false)
   isActive               Boolean  @default(true)
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
@@ -356,14 +356,6 @@ enum Currency {
   SAR
   MYR
   INR
-}
-
-enum FundTag {
-  ZAKAT
-  SADAQAH
-  QURBANI
-  AQIQAH
-  GENERAL
 }
 
 enum CauseCategory {

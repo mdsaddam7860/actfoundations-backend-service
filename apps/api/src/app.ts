@@ -21,19 +21,43 @@ import { postPaymentQueue, proofDispatchQueue, abandonedCheckoutQueue } from './
 import { requireAuth, requireRoles } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
 import { prisma } from './config/prisma';
+import { fundTagRouter, adminFundTagRouter } from './modules/fund-tags/fund-tag.routes';
+import { staffAdminRouter } from './modules/admin/staff.routes';
 
 
 export const app = express();
 
 app.set('trust proxy', 1);
 app.use(helmet());
-app.use(
-  cors({
-    origin: env.CORS_ALLOWED_ORIGINS.split(','),
-    credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
-  })
-);
+const allowedOrigins = env.CORS_ALLOWED_ORIGINS
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const corsOptions: cors.CorsOptions = {
+  origin(origin, callback) {
+    // Allow non-browser requests (curl, webhooks, server-to-server)
+    if (!origin) return callback(null, true);
+    const normalized = origin.replace(/\/+$/, '');
+    if (allowedOrigins.includes(normalized)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'Idempotency-Key',
+    'X-Request-Id',
+    'ngrok-skip-browser-warning',
+  ],
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 app.get('/health', async (_req, res) => {
   const startedAt = Date.now();
@@ -104,5 +128,11 @@ app.use('/api/v1/donations', donationRouter);
 app.use('/api/v1/donor', donorPortalRouter);
 app.use('/api/v1/cms', publicCmsRouter);
 app.use('/api/v1/admin', adminRouter);
+app.use('/api/v1/admin/staff', staffAdminRouter);
+// Public route
+app.use('/api/v1/fund-tags', fundTagRouter);
+
+// Admin route (attach requireAuth / requireRole if used on your other /api/v1/admin routes)
+app.use('/api/v1/admin/fund-tags', adminFundTagRouter);
 
 app.use(errorHandler);

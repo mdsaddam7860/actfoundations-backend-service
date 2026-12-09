@@ -5,9 +5,6 @@ CREATE TYPE "Role" AS ENUM ('SUPER_ADMIN', 'FINANCE_COMPLIANCE', 'CAMPAIGN_MANAG
 CREATE TYPE "Currency" AS ENUM ('USD', 'GBP', 'EUR', 'AED', 'SAR', 'MYR', 'INR');
 
 -- CreateEnum
-CREATE TYPE "FundTag" AS ENUM ('ZAKAT', 'SADAQAH', 'QURBANI', 'AQIQAH', 'GENERAL');
-
--- CreateEnum
 CREATE TYPE "CauseCategory" AS ENUM ('CORE_ISLAMIC_SEASONAL', 'SADAQAH_JARIYAH', 'FOOD_HUNGER_RELIEF', 'SOCIAL_EDUCATION_WELFARE', 'HEALTHCARE_RELIEF');
 
 -- CreateEnum
@@ -76,7 +73,7 @@ CREATE TABLE "Cause" (
     "subtitle" TEXT,
     "description" TEXT NOT NULL,
     "category" "CauseCategory" NOT NULL,
-    "fundTag" "FundTag" NOT NULL,
+    "fundTag" TEXT NOT NULL DEFAULT 'GENERAL',
     "isRecurringEligible" BOOLEAN NOT NULL DEFAULT false,
     "requiresRitualData" BOOLEAN NOT NULL DEFAULT false,
     "fcraPurposeCode" TEXT NOT NULL,
@@ -180,7 +177,7 @@ CREATE TABLE "DonationLineItem" (
     "orderId" TEXT NOT NULL,
     "causeId" TEXT NOT NULL,
     "tierId" TEXT,
-    "fundTag" "FundTag" NOT NULL,
+    "fundTag" TEXT NOT NULL,
     "quantity" INTEGER NOT NULL DEFAULT 1,
     "unitAmountMinor" INTEGER NOT NULL,
     "totalAmountMinor" INTEGER NOT NULL,
@@ -318,6 +315,28 @@ CREATE TABLE "AuditLog" (
     CONSTRAINT "AuditLog_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "FundTagConfig" (
+    "id" TEXT NOT NULL,
+    "code" TEXT NOT NULL,
+    "slug" TEXT NOT NULL,
+    "label" TEXT NOT NULL,
+    "description" TEXT,
+    "showInNav" BOOLEAN NOT NULL DEFAULT false,
+    "navHref" TEXT,
+    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+    "isZakatRingFenced" BOOLEAN NOT NULL DEFAULT false,
+    "requiresRitualProof" BOOLEAN NOT NULL DEFAULT false,
+    "defaultFcraPurposeCode" TEXT,
+    "badgeColor" TEXT NOT NULL DEFAULT '#14532D',
+    "isSystemLocked" BOOLEAN NOT NULL DEFAULT false,
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "FundTagConfig_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
 
@@ -426,6 +445,12 @@ CREATE INDEX "AuditLog_entityType_entityId_idx" ON "AuditLog"("entityType", "ent
 -- CreateIndex
 CREATE INDEX "AuditLog_actorId_createdAt_idx" ON "AuditLog"("actorId", "createdAt");
 
+-- CreateIndex
+CREATE UNIQUE INDEX "FundTagConfig_code_key" ON "FundTagConfig"("code");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "FundTagConfig_slug_key" ON "FundTagConfig"("slug");
+
 -- AddForeignKey
 ALTER TABLE "RefreshToken" ADD CONSTRAINT "RefreshToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -436,10 +461,10 @@ ALTER TABLE "OtpToken" ADD CONSTRAINT "OtpToken_userId_fkey" FOREIGN KEY ("userI
 ALTER TABLE "CauseTier" ADD CONSTRAINT "CauseTier_causeId_fkey" FOREIGN KEY ("causeId") REFERENCES "Cause"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "PeerFundraiser" ADD CONSTRAINT "PeerFundraiser_creatorId_fkey" FOREIGN KEY ("creatorId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "PeerFundraiser" ADD CONSTRAINT "PeerFundraiser_causeId_fkey" FOREIGN KEY ("causeId") REFERENCES "Cause"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "PeerFundraiser" ADD CONSTRAINT "PeerFundraiser_causeId_fkey" FOREIGN KEY ("causeId") REFERENCES "Cause"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "PeerFundraiser" ADD CONSTRAINT "PeerFundraiser_creatorId_fkey" FOREIGN KEY ("creatorId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "DonationOrder" ADD CONSTRAINT "DonationOrder_donorId_fkey" FOREIGN KEY ("donorId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
@@ -448,19 +473,19 @@ ALTER TABLE "DonationOrder" ADD CONSTRAINT "DonationOrder_donorId_fkey" FOREIGN 
 ALTER TABLE "DonationOrder" ADD CONSTRAINT "DonationOrder_fundraiserId_fkey" FOREIGN KEY ("fundraiserId") REFERENCES "PeerFundraiser"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "DonationLineItem" ADD CONSTRAINT "DonationLineItem_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "DonationOrder"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "DonationLineItem" ADD CONSTRAINT "DonationLineItem_causeId_fkey" FOREIGN KEY ("causeId") REFERENCES "Cause"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "DonationLineItem" ADD CONSTRAINT "DonationLineItem_causeId_fkey" FOREIGN KEY ("causeId") REFERENCES "Cause"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "DonationLineItem" ADD CONSTRAINT "DonationLineItem_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "DonationOrder"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "DonationLineItem" ADD CONSTRAINT "DonationLineItem_tierId_fkey" FOREIGN KEY ("tierId") REFERENCES "CauseTier"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "RitualFulfillment" ADD CONSTRAINT "RitualFulfillment_lineItemId_fkey" FOREIGN KEY ("lineItemId") REFERENCES "DonationLineItem"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "RitualFulfillment" ADD CONSTRAINT "RitualFulfillment_coordinatorId_fkey" FOREIGN KEY ("coordinatorId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "RitualFulfillment" ADD CONSTRAINT "RitualFulfillment_coordinatorId_fkey" FOREIGN KEY ("coordinatorId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "RitualFulfillment" ADD CONSTRAINT "RitualFulfillment_lineItemId_fkey" FOREIGN KEY ("lineItemId") REFERENCES "DonationLineItem"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "ComplianceRecord" ADD CONSTRAINT "ComplianceRecord_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "DonationOrder"("id") ON DELETE CASCADE ON UPDATE CASCADE;

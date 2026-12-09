@@ -72,3 +72,51 @@ export async function sendAbandonedCheckoutEmail(params: {
     html: `<p>Assalamu Alaikum ${params.donorName},</p><p>We noticed your donation (Ref: <strong>${params.publicRef}</strong>) was not completed. You can resume securely anytime here: <a href="${params.resumeUrl}">${params.resumeUrl}</a>.</p>`,
   });
 }
+
+
+export interface SendEmailInput {
+  to: string | string[];
+  subject: string;
+  html: string;
+  text?: string;
+  replyTo?: string;
+}
+
+export async function sendEmail(input: SendEmailInput): Promise<{ id?: string; skipped?: boolean }> {
+  const apiKey = process.env.RESEND_API_KEY;
+  const from = process.env.EMAIL_FROM || 'Act Foundations <no-reply@actfoundations.org>';
+
+  // Local dev fallback when no email provider key is configured
+  if (!apiKey || apiKey.includes('placeholder')) {
+    console.log('\n[Email Dev Fallback]');
+    console.log('To:', input.to);
+    console.log('Subject:', input.subject);
+    console.log('HTML:', input.html);
+    console.log('------------------------\n');
+    return { skipped: true };
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: Array.isArray(input.to) ? input.to : [input.to],
+      subject: input.subject,
+      html: input.html,
+      ...(input.text ? { text: input.text } : {}),
+      ...(input.replyTo ? { reply_to: input.replyTo } : {}),
+    }),
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => '');
+    throw new Error(`Resend API error (${response.status}): ${errorBody}`);
+  }
+
+  const data = (await response.json()) as { id?: string };
+  return { id: data.id };
+}
